@@ -316,6 +316,7 @@ Open Project Manager supports Discord Interactions for `/opm` slash commands (Pa
      https://your-domain.com/api/v1/integrations/discord/interactions
      ```
      When Discord provides `application_id` and `token`, the endpoint responds immediately within Discord's 3-second limit using an ephemeral Deferred Response (`type: 5`) and patches the final reply via Next.js `after()`.
+     - Note: Interaction ID deduplication (`seenInteractionIds`, 5-minute TTL) is kept in single-process memory, which fits single-container deployments; multi-instance deployments would need a shared store for cross-instance replay protection.
    - Register the `/opm` command and exact option schema (`help`, `link [token]`, `whoami`, `unlink`, `list [key]`, `columns [key]`, `get [identifier]`, `move [identifier] [column]`, `create [key] [title]`, `new [title]`) using:
      ```bash
      npm run discord:register
