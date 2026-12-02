@@ -8,12 +8,13 @@ import { createTestUser, createTestProject, cleanupTestUser } from "@/test/helpe
 import {
   verifyDiscordSignature,
   formatDiscordCardEmbed,
+  extractOpmCardLinksFromText,
   handleDiscordInteraction,
   linkDiscordUser,
   issueDiscordLinkCode,
   type DiscordInteraction,
 } from "../discord";
-import { DISCORD_OPM_COMMAND, registerDiscordCommands } from "../discordCommands";
+import { DISCORD_OPM_COMMAND, DISCORD_UNFURL_MESSAGE_COMMAND, registerDiscordCommands } from "../discordCommands";
 
 describe("Discord Integration", () => {
   let userId: string;
@@ -1091,16 +1092,18 @@ describe("Discord Integration", () => {
     it("defines and registers exact /opm slash command option schema with DISCORD_BOT_TOKEN", async () => {
       const subNames = DISCORD_OPM_COMMAND.options.map((o) => o.name);
       expect(subNames).toEqual(
-        expect.arrayContaining(["help", "link", "whoami", "unlink", "list", "columns", "get", "move", "create", "new"])
+        expect.arrayContaining(["help", "link", "whoami", "unlink", "list", "columns", "get", "unfurl", "move", "create", "new"])
       );
-      expect(DISCORD_OPM_COMMAND.options.find((o) => o.name === "link")?.options?.[0]?.name).toBe("token");
-      expect(DISCORD_OPM_COMMAND.options.find((o) => o.name === "move")?.options?.map((x) => x.name)).toEqual([
+      expect(DISCORD_UNFURL_MESSAGE_COMMAND).toEqual({ name: "Unfurl OPM Cards", type: 3 });
+      expect(DISCORD_OPM_COMMAND.options?.find((o) => o.name === "link")?.options?.[0]?.name).toBe("token");
+      expect(DISCORD_OPM_COMMAND.options?.find((o) => o.name === "move")?.options?.map((x) => x.name)).toEqual([
         "identifier",
         "column",
       ]);
 
       let capturedUrl = "";
       let capturedHeaders: Record<string, string> = {};
+      let capturedBody = "";
       await registerDiscordCommands({
         applicationId: "123456789012345678",
         botToken: "bot-secret-token",
@@ -1108,6 +1111,7 @@ describe("Discord Integration", () => {
         fetchFn: (async (url: string | URL | Request, init?: RequestInit) => {
           capturedUrl = String(url);
           capturedHeaders = (init?.headers || {}) as Record<string, string>;
+          capturedBody = String(init?.body || "");
           return new Response(JSON.stringify([{ id: "cmd-1", name: "opm" }]), { status: 200 });
         }) as typeof fetch,
       });
@@ -1116,6 +1120,7 @@ describe("Discord Integration", () => {
         "https://discord.com/api/v10/applications/123456789012345678/guilds/987654321098765432/commands"
       );
       expect(capturedHeaders.Authorization).toBe("Bot bot-secret-token");
+      expect(JSON.parse(capturedBody)).toEqual([DISCORD_OPM_COMMAND, DISCORD_UNFURL_MESSAGE_COMMAND]);
     });
 
     it("does not list closed column cards under Open Cards when every column is closed", async () => {
@@ -1139,6 +1144,144 @@ describe("Discord Integration", () => {
 
       expect(res.data?.content).toContain("No open cards found");
       expect(res.data?.content).not.toContain("Finished Task");
+    });
+
+    it("extracts OPM card links safely with origin check, deduplication, and 5-embed cap", () => {
+      const links = extractOpmCardLinksFromText(
+        [
+          "Check <https://opm.example.com/projects/p1?card=ENG-12>,",
+          "also https://opm.example.com/projects/p1?card=eng-12.",
+          "and https://opm.example.com/projects/p2?cardId=card-99!",
+          "ignore https://evil.example.com/projects/p1?card=ENG-1",
+          "ignore https://opm.example.com/projects/p1/extra?card=ENG-2",
+          "c3 https://opm.example.com/projects/p3?card=ENG-3",
+          "c4 https://opm.example.com/projects/p4?card=ENG-4",
+          "c5 https://opm.example.com/projects/p5?card=ENG-5",
+          "c6 https://opm.example.com/projects/p6?card=ENG-6",
+        ].join(" "),
+        "https://opm.example.com"
+      );
+
+      expect(links).toEqual([
+        { projectId: "p1", cardParam: "ENG-12" },
+        { projectId: "p2", cardParam: "card-99" },
+        { projectId: "p3", cardParam: "ENG-3" },
+        { projectId: "p4", cardParam: "ENG-4" },
+        { projectId: "p5", cardParam: "ENG-5" },
+      ]);
+    });
+
+    it("unfurls OPM card links via /opm unfurl, /opm get <url>, and Message Context Menu (type 3)", async () => {
+      const col = await db.column.create({
+        data: { projectId, name: "Review", group: "STARTED", order: 1 },
+      });
+      const card = await db.card.create({
+        data: {
+          projectId,
+          columnId: col.id,
+          title: "Unfurl Me",
+          number: 7,
+          priority: "HIGH",
+          points: 5,
+          order: 1000,
+        },
+      });
+      const archivedCard = await db.card.create({
+        data: {
+          projectId,
+          columnId: col.id,
+          title: "Archived Unfurl",
+          number: 8,
+          isArchived: true,
+          order: 2000,
+        },
+      });
+
+      // Private project owned by another user -> must not leak
+      const otherUser = await createTestUser(`discord-unfurl-other-${Date.now()}`);
+      try {
+        const secretProj = await createTestProject(otherUser.user.id, "Secret Project", "SEC");
+        const secretCol = await db.column.create({ data: { projectId: secretProj.id, name: "Backlog", order: 1 } });
+        await db.card.create({
+          data: { projectId: secretProj.id, columnId: secretCol.id, title: "Secret Card", number: 1, order: 1000 },
+        });
+
+        const url1 = `http://localhost:3000/projects/${projectId}?card=${projectKey}-7`;
+        const urlArchived = `http://localhost:3000/projects/${projectId}?cardId=${archivedCard.id}`;
+        const urlSecret = `http://localhost:3000/projects/${secretProj.id}?card=SEC-1`;
+
+        // 1. /opm unfurl <url>
+        const slashUnfurl = await handleDiscordInteraction({
+          id: "i-unfurl-1",
+          type: 2,
+          data: {
+            name: "opm",
+            options: [{ name: "unfurl", type: 1, options: [{ name: "url", type: 3, value: url1 }] }],
+          },
+          user: { id: "DISCORD_TEST_USER_1", username: "testuser" },
+        });
+        expect(slashUnfurl.data?.flags).toBe(64);
+        expect(slashUnfurl.data?.allowed_mentions).toEqual({ parse: [] });
+        expect(slashUnfurl.data?.embeds).toHaveLength(1);
+        expect(slashUnfurl.data?.embeds?.[0].title).toBe(`${projectKey}-7: Unfurl Me`);
+        expect(slashUnfurl.data?.embeds?.[0].url).toBe(url1);
+
+        // 2. /opm get <url>
+        const getUrl = await handleDiscordInteraction({
+          id: "i-get-url-1",
+          type: 2,
+          data: {
+            name: "opm",
+            options: [{ name: "get", type: 1, options: [{ name: "identifier", type: 3, value: url1 }] }],
+          },
+          user: { id: "DISCORD_TEST_USER_1", username: "testuser" },
+        });
+        expect(getUrl.data?.embeds?.[0].title).toBe(`${projectKey}-7: Unfurl Me`);
+
+        // 3. Message Context Menu (type 3) with mixed accessible, archived, and secret URLs
+        const msgContextRes = await handleDiscordInteraction({
+          id: "i-msg-ctx-1",
+          type: 2,
+          data: {
+            name: "Unfurl OPM Cards",
+            type: 3,
+            target_id: "msg-900",
+            resolved: {
+              messages: {
+                "msg-900": {
+                  id: "msg-900",
+                  content: `See <${url1}>, ${urlArchived}, and ${urlSecret}`,
+                },
+              },
+            },
+          },
+          user: { id: "DISCORD_TEST_USER_1", username: "testuser" },
+        });
+        expect(msgContextRes.data?.flags).toBe(64);
+        expect(msgContextRes.data?.allowed_mentions).toEqual({ parse: [] });
+        expect(msgContextRes.data?.embeds).toHaveLength(2);
+        expect(msgContextRes.data?.embeds?.[1].fields?.find((f) => f.name === "Status")?.value).toBe("Review (Archived)");
+        expect(msgContextRes.data?.content).toContain("Unfurled 2 of 3");
+        expect(JSON.stringify(msgContextRes)).not.toContain("Secret Card");
+
+        // 4. Unlinked Discord user cannot unfurl via Message Context Menu
+        const unlinkedCtx = await handleDiscordInteraction({
+          id: "i-msg-ctx-unlinked",
+          type: 2,
+          data: {
+            name: "Unfurl OPM Cards",
+            type: 3,
+            target_id: "msg-900",
+            resolved: { messages: { "msg-900": { id: "msg-900", content: url1 } } },
+          },
+          user: { id: "DISCORD_UNLINKED_999", username: "stranger" },
+        });
+        expect(unlinkedCtx.data?.embeds).toBeUndefined();
+        expect(unlinkedCtx.data?.content).toContain("not linked");
+        expect(card.id).toBeTruthy();
+      } finally {
+        await cleanupTestUser(otherUser.user.id);
+      }
     });
   });
 });

@@ -309,4 +309,58 @@ describe("POST /api/v1/integrations/discord/interactions", () => {
     const replayBody = await replayRes.json();
     expect(replayBody.data?.content).toContain("Duplicate interaction ignored");
   });
+
+  it("unfurls OPM card links on signed Message Context Menu (type 3) interaction", async () => {
+    const userRes = await createTestUser(`discord-route-unfurl-${Date.now()}`);
+    createdUserIds.push(userRes.user.id);
+
+    const project = await db.project.create({
+      data: { userId: userRes.user.id, name: "Route Unfurl Project", key: "RUNF" },
+    });
+    const col = await db.column.create({
+      data: { projectId: project.id, name: "To Do", order: 1 },
+    });
+    await db.card.create({
+      data: { projectId: project.id, columnId: col.id, title: "Route Unfurl Card", number: 3, order: 1000 },
+    });
+
+    await db.importRecord.create({
+      data: {
+        userId: userRes.user.id,
+        source: "discord",
+        entityType: "user",
+        sourceId: "DISCORD_ROUTE_UNFURL_USER",
+        localId: userRes.user.id,
+        importRunId: "discord-link",
+      },
+    });
+
+    const cardUrl = `http://localhost:3000/projects/${project.id}?card=RUNF-3`;
+    const res = await POST(
+      makeSignedRequest({
+        id: `msg-unfurl-${Date.now()}`,
+        type: 2,
+        data: {
+          name: "Unfurl OPM Cards",
+          type: 3,
+          target_id: "msg-1",
+          resolved: {
+            messages: {
+              "msg-1": { id: "msg-1", content: `Check ${cardUrl}` },
+            },
+          },
+        },
+        user: { id: "DISCORD_ROUTE_UNFURL_USER", username: "routeunfurl" },
+      })
+    );
+
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.type).toBe(4);
+    expect(body.data?.flags).toBe(64);
+    expect(body.data?.allowed_mentions).toEqual({ parse: [] });
+    expect(body.data?.embeds).toHaveLength(1);
+    expect(body.data?.embeds?.[0].title).toBe("RUNF-3: Route Unfurl Card");
+    expect(body.data?.embeds?.[0].url).toBe(cardUrl);
+  });
 });
