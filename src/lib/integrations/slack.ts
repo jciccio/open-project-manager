@@ -42,88 +42,98 @@ export function getAppBaseUrl(): string {
   return url.replace(/\/$/, "");
 }
 
-export async function getLinkedOpmUser(slackUserId: string) {
+export async function getLinkedOpmUser(slackUserId: string, teamId = "") {
   if (!slackUserId) return null;
-  const record = await db.importRecord.findFirst({
+  const link = await db.slackLink.findUnique({
     where: {
-      source: "slack",
-      entityType: "user",
-      sourceId: slackUserId,
+      teamId_slackUserId: {
+        teamId,
+        slackUserId,
+      },
     },
   });
-  if (!record) return null;
+  if (!link) return null;
 
   const user = await db.user.findUnique({
-    where: { id: record.localId },
+    where: { id: link.userId },
     select: { id: true, name: true, email: true, tokenVersion: true },
   });
-  if (!user) {
-    await db.importRecord.deleteMany({ where: { id: record.id } });
+  if (!user || link.tokenVersion !== user.tokenVersion) {
+    await db.slackLink.deleteMany({ where: { id: link.id } });
     return null;
   }
 
   // Active token verification: ensure the API token used to establish the link
-  // exists, belongs to this user, has not been revoked or expired, and matches tokenVersion.
-  if (!record.importRunId) {
-    await db.importRecord.deleteMany({ where: { id: record.id } });
-    return null;
-  }
-  const [storedTokenId, storedVersionRaw] = record.importRunId.split(":", 2);
-  if (storedVersionRaw !== undefined) {
-    const storedVersion = Number(storedVersionRaw);
-    if (!Number.isFinite(storedVersion) || storedVersion !== user.tokenVersion) {
-      await db.importRecord.deleteMany({ where: { id: record.id } });
-      return null;
-    }
-  }
+  // exists, belongs to this user, and has not been revoked or expired.
   const apiToken = await db.apiToken.findUnique({
-    where: { id: storedTokenId },
+    where: { id: link.apiTokenId },
     select: { id: true, userId: true, expiresAt: true },
   });
   if (!apiToken || apiToken.userId !== user.id || (apiToken.expiresAt && apiToken.expiresAt < new Date())) {
-    await db.importRecord.deleteMany({ where: { id: record.id } });
+    await db.slackLink.deleteMany({ where: { id: link.id } });
     return null;
   }
 
   return user;
 }
 
-export async function linkSlackUser(slackUserId: string, opmUserId: string, apiTokenId: string) {
+export async function linkSlackUser(
+  slackUserId: string,
+  opmUserId: string,
+  apiTokenId: string,
+  teamId = ""
+) {
   const opmUser = await db.user.findUnique({
     where: { id: opmUserId },
     select: { tokenVersion: true },
   });
-  const storedRunId = opmUser ? `${apiTokenId}:${opmUser.tokenVersion}` : apiTokenId;
+  if (!opmUser) {
+    throw new Error(`User ${opmUserId} not found.`);
+  }
 
-  await db.$transaction(async (tx) => {
-    // Clear any existing mappings for this Slack user so one Slack account holds exactly one link
-    await tx.importRecord.deleteMany({
+  const data = {
+    userId: opmUserId,
+    apiTokenId,
+    tokenVersion: opmUser.tokenVersion,
+  };
+
+  try {
+    await db.slackLink.upsert({
       where: {
-        source: "slack",
-        entityType: "user",
-        sourceId: slackUserId,
+        teamId_slackUserId: {
+          teamId,
+          slackUserId,
+        },
+      },
+      update: data,
+      create: {
+        slackUserId,
+        teamId,
+        ...data,
       },
     });
-
-    await tx.importRecord.create({
-      data: {
-        userId: opmUserId,
-        source: "slack",
-        entityType: "user",
-        sourceId: slackUserId,
-        localId: opmUserId,
-        importRunId: storedRunId,
-      },
-    });
-  });
+  } catch (err) {
+    if ((err as { code?: string })?.code === "P2002") {
+      await db.slackLink.update({
+        where: {
+          teamId_slackUserId: {
+            teamId,
+            slackUserId,
+          },
+        },
+        data,
+      });
+      return;
+    }
+    throw err;
+  }
 }
 
-export async function unlinkSlackUser(slackUserId: string) {
-  await db.importRecord.deleteMany({
+export async function unlinkSlackUser(slackUserId: string, teamId = "") {
+  await db.slackLink.deleteMany({
     where: {
-      source: "slack",
-      entityType: "user",
-      sourceId: slackUserId,
+      teamId,
+      slackUserId,
     },
   });
 }
@@ -407,8 +417,10 @@ export async function handleSlackSlashCommand(params: {
   text: string;
   user_name?: string;
   user_id?: string;
+  team_id?: string;
   channel_id?: string;
 }): Promise<{ response_type: "in_channel" | "ephemeral"; text: string; blocks?: unknown[] }> {
+  const teamId = params.team_id || "";
   const text = (params.text || "").trim();
 
   if (!text || text === "help") {
@@ -450,7 +462,7 @@ export async function handleSlackSlashCommand(params: {
       };
     }
 
-    await linkSlackUser(params.user_id, apiTokenAuth.session.userId, apiTokenAuth.apiTokenId);
+    await linkSlackUser(params.user_id, apiTokenAuth.session.userId, apiTokenAuth.apiTokenId, teamId);
     return {
       response_type: "ephemeral",
       text: `Successfully linked your Slack account to Open Project Manager as *${escapeSlackMrkdwn(apiTokenAuth.session.name)}* (${escapeSlackMrkdwn(apiTokenAuth.session.email)}).`,
@@ -461,7 +473,7 @@ export async function handleSlackSlashCommand(params: {
     if (!params.user_id) {
       return { response_type: "ephemeral", text: "Missing Slack user ID." };
     }
-    const opmUser = await getLinkedOpmUser(params.user_id);
+    const opmUser = await getLinkedOpmUser(params.user_id, teamId);
     if (!opmUser) {
       return {
         response_type: "ephemeral",
@@ -478,7 +490,7 @@ export async function handleSlackSlashCommand(params: {
     if (!params.user_id) {
       return { response_type: "ephemeral", text: "Missing Slack user ID." };
     }
-    await unlinkSlackUser(params.user_id);
+    await unlinkSlackUser(params.user_id, teamId);
     return {
       response_type: "ephemeral",
       text: "Successfully unlinked your Slack account from Open Project Manager.",
@@ -493,7 +505,7 @@ export async function handleSlackSlashCommand(params: {
     };
   }
 
-  const opmUser = await getLinkedOpmUser(params.user_id);
+  const opmUser = await getLinkedOpmUser(params.user_id, teamId);
   if (!opmUser) {
     return {
       response_type: "ephemeral",

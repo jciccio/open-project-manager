@@ -16,6 +16,7 @@ async function runSlashCommandSafe(params: {
   command: string;
   text: string;
   user_id?: string;
+  team_id?: string;
 }) {
   try {
     return await handleSlackSlashCommand(params);
@@ -54,6 +55,7 @@ export async function POST(request: NextRequest) {
   const command = params.get("command") || "/opm";
   const text = params.get("text") || "";
   const user_id = params.get("user_id") || undefined;
+  const team_id = params.get("team_id") || undefined;
   const responseUrl = params.get("response_url")?.trim() || "";
 
   if (responseUrl) {
@@ -62,12 +64,12 @@ export async function POST(request: NextRequest) {
     }
 
     const deferredWork = async () => {
-      const result = await runSlashCommandSafe({ command, text, user_id });
+      const result = await runSlashCommandSafe({ command, text, user_id, team_id });
       try {
         const res = await fetch(responseUrl, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(result),
+          body: JSON.stringify({ ...result, replace_original: true }),
           signal: AbortSignal.timeout(10000),
         });
         if (!res.ok) {
@@ -92,6 +94,6 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  const result = await runSlashCommandSafe({ command, text, user_id });
+  const result = await runSlashCommandSafe({ command, text, user_id, team_id });
   return NextResponse.json(result);
 }

@@ -166,8 +166,53 @@ describe("Slack Routes", () => {
     expect(init?.method).toBe("POST");
     const callbackPayload = JSON.parse(String(init?.body));
     expect(callbackPayload.response_type).toBe("ephemeral");
+    expect(callbackPayload.replace_original).toBe(true);
     expect(callbackPayload.text).toContain("Created card");
     expect(callbackPayload.text).toContain("Deferred Slack Card");
+  });
+
+  it("forwards team_id from form body so links are scoped per Slack workspace", async () => {
+    process.env.SLACK_SIGNING_SECRET = testSecret;
+    const tok = await db.apiToken.create({ data: { userId, name: "Workspace Scoped Token" } });
+    await linkSlackUser("U_ROUTE_TEAM_USER", userId, tok.id, "T_WORKSPACE_1");
+
+    const formTeam1 = new URLSearchParams({
+      command: "/opm",
+      text: "whoami",
+      user_id: "U_ROUTE_TEAM_USER",
+      team_id: "T_WORKSPACE_1",
+    }).toString();
+    const res1 = await commandsHandler(
+      new NextRequest("http://localhost/api/v1/integrations/slack/commands", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          ...makeSlackHeaders(testSecret, formTeam1),
+        },
+        body: formTeam1,
+      })
+    );
+    expect(res1.status).toBe(200);
+    expect((await res1.json()).text).toContain("You are linked as");
+
+    const formTeam2 = new URLSearchParams({
+      command: "/opm",
+      text: "whoami",
+      user_id: "U_ROUTE_TEAM_USER",
+      team_id: "T_WORKSPACE_2",
+    }).toString();
+    const res2 = await commandsHandler(
+      new NextRequest("http://localhost/api/v1/integrations/slack/commands", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/x-www-form-urlencoded",
+          ...makeSlackHeaders(testSecret, formTeam2),
+        },
+        body: formTeam2,
+      })
+    );
+    expect(res2.status).toBe(200);
+    expect((await res2.json()).text).toContain("not linked");
   });
 
   it("rejects non-Slack or non-HTTPS response_url values with 400", async () => {

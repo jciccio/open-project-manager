@@ -249,13 +249,11 @@ describe("Slack Integration", () => {
 
       await revokeUserAccess(userId);
 
-      // Verify ImportRecord rows themselves are deleted (not merely failing because ApiToken is gone)
+      // Verify SlackLink rows themselves are deleted (not merely failing because ApiToken is gone)
       expect(
-        await db.importRecord.count({
+        await db.slackLink.count({
           where: {
-            source: "slack",
-            entityType: "user",
-            sourceId: { in: ["U_REVOKE_TARGET", "U_REVOKE_STANDALONE"] },
+            slackUserId: { in: ["U_REVOKE_TARGET", "U_REVOKE_STANDALONE"] },
           },
         })
       ).toBe(0);
@@ -294,11 +292,10 @@ describe("Slack Integration", () => {
           user_id: "U_TEST_USER",
         });
 
-        const count = await db.importRecord.count({
+        const count = await db.slackLink.count({
           where: {
-            source: "slack",
-            entityType: "user",
-            sourceId: "U_TEST_USER",
+            teamId: "",
+            slackUserId: "U_TEST_USER",
           },
         });
         expect(count).toBe(1);
@@ -1083,6 +1080,60 @@ describe("Slack Integration", () => {
         expect(await getLinkedOpmUser("U_FOREIGN_TEST")).toBeNull();
       } finally {
         await cleanupTestUser(otherUser.user.id);
+      }
+    });
+
+    it("keeps a single SlackLink row under concurrent linkSlackUser calls for different OPM users", async () => {
+      const user2 = await createTestUser(`slack-concurrent-${Date.now()}`);
+      try {
+        const tok1 = await db.apiToken.create({ data: { userId, name: "Concurrent Token 1" } });
+        const tok2 = await db.apiToken.create({ data: { userId: user2.user.id, name: "Concurrent Token 2" } });
+
+        await Promise.all([
+          linkSlackUser("U_RACE_USER", userId, tok1.id, "T_RACE"),
+          linkSlackUser("U_RACE_USER", user2.user.id, tok2.id, "T_RACE"),
+        ]);
+
+        const rows = await db.slackLink.findMany({
+          where: { teamId: "T_RACE", slackUserId: "U_RACE_USER" },
+        });
+        expect(rows).toHaveLength(1);
+        expect([userId, user2.user.id]).toContain(rows[0].userId);
+      } finally {
+        await cleanupTestUser(user2.user.id);
+      }
+    });
+
+    it("isolates Slack links by workspace team_id", async () => {
+      const user2 = await createTestUser(`slack-team2-${Date.now()}`);
+      try {
+        const tok1 = await db.apiToken.create({ data: { userId, name: "Team1 Token" } });
+        const tok2 = await db.apiToken.create({ data: { userId: user2.user.id, name: "Team2 Token" } });
+        const jwt1 = await signApiToken(
+          { userId, email: (await db.user.findUnique({ where: { id: userId } }))!.email, name: "U1", tokenVersion: 0 },
+          tok1.id
+        );
+        const jwt2 = await signApiToken(
+          { userId: user2.user.id, email: user2.user.email, name: user2.user.name, tokenVersion: user2.user.tokenVersion },
+          tok2.id
+        );
+
+        await handleSlackSlashCommand({ command: "/opm", text: `link ${jwt1}`, user_id: "U_SHARED", team_id: "T_ALPHA" });
+        await handleSlackSlashCommand({ command: "/opm", text: `link ${jwt2}`, user_id: "U_SHARED", team_id: "T_BETA" });
+
+        const whoAlpha = await handleSlackSlashCommand({ command: "/opm", text: "whoami", user_id: "U_SHARED", team_id: "T_ALPHA" });
+        const whoBeta = await handleSlackSlashCommand({ command: "/opm", text: "whoami", user_id: "U_SHARED", team_id: "T_BETA" });
+
+        expect(whoAlpha.text).not.toContain(user2.user.email);
+        expect(whoBeta.text).toContain(user2.user.email);
+
+        await handleSlackSlashCommand({ command: "/opm", text: "unlink", user_id: "U_SHARED", team_id: "T_ALPHA" });
+        const whoAlphaAfter = await handleSlackSlashCommand({ command: "/opm", text: "whoami", user_id: "U_SHARED", team_id: "T_ALPHA" });
+        const whoBetaAfter = await handleSlackSlashCommand({ command: "/opm", text: "whoami", user_id: "U_SHARED", team_id: "T_BETA" });
+        expect(whoAlphaAfter.text).toContain("not linked");
+        expect(whoBetaAfter.text).toContain(user2.user.email);
+      } finally {
+        await cleanupTestUser(user2.user.id);
       }
     });
   });
