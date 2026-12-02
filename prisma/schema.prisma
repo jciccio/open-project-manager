@@ -25,6 +25,7 @@ model User {
   importJobs    ImportJob[]
   projectMembers ProjectMember[]
   comments      Comment[]
+  slackLinks    SlackLink[]
 
   @@unique([oidcIssuer, oidcSubject])
 }
@@ -321,4 +322,19 @@ model ProjectMember {
   @@unique([projectId, userId])
   @@index([userId])
   @@index([projectId])
+}
+
+model SlackLink {
+  id           String   @id @default(cuid())
+  slackUserId  String
+  teamId       String   @default("")
+  userId       String
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  apiTokenId   String
+  tokenVersion Int
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([teamId, slackUserId])
+  @@index([userId])
 }

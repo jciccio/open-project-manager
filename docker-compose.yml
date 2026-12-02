@@ -44,6 +44,7 @@ services:
       - APP_URL=${APP_URL:-}
       - INBOUND_EMAIL_TOKEN=${INBOUND_EMAIL_TOKEN:-}
       - INBOUND_EMAIL_DOMAIN=${INBOUND_EMAIL_DOMAIN:-}
+      - SLACK_SIGNING_SECRET=${SLACK_SIGNING_SECRET:-}
     volumes:
       - opm_data:/app/data
     healthcheck:

@@ -7,7 +7,7 @@ export async function revokeUserAccess(identifier: string) {
   });
   if (!user) return null;
 
-  const [updated, deletedTokens, deletedIntegrationLinks] = await db.$transaction([
+  const [updated, deletedTokens, deletedDiscordLinks, deletedSlackLinks] = await db.$transaction([
     db.user.update({
       where: { id: user.id },
       data: { tokenVersion: { increment: 1 } },
@@ -21,7 +21,13 @@ export async function revokeUserAccess(identifier: string) {
         OR: [{ userId: user.id }, { localId: user.id }],
       },
     }),
+    db.slackLink.deleteMany({ where: { userId: user.id } }),
   ]);
 
-  return { email: user.email, tokenVersion: updated.tokenVersion, deletedApiTokens: deletedTokens.count, deletedIntegrationLinks: deletedIntegrationLinks.count };
+  return {
+    email: user.email,
+    tokenVersion: updated.tokenVersion,
+    deletedApiTokens: deletedTokens.count,
+    deletedIntegrationLinks: deletedDiscordLinks.count + deletedSlackLinks.count,
+  };
 }
