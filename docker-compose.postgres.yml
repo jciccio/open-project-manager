@@ -69,6 +69,8 @@ services:
       - DISCORD_APPLICATION_ID=${DISCORD_APPLICATION_ID:-}
       - DISCORD_BOT_TOKEN=${DISCORD_BOT_TOKEN:-}
       - APP_URL=${APP_URL:-}
+      - INBOUND_EMAIL_TOKEN=${INBOUND_EMAIL_TOKEN:-}
+      - INBOUND_EMAIL_DOMAIN=${INBOUND_EMAIL_DOMAIN:-}
     volumes:
       - opm_attachments:/app/data
     healthcheck:

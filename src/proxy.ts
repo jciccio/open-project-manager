@@ -12,6 +12,7 @@ const PUBLIC_PATHS = [
   "/api/v1/auth/oidc/login",
   "/api/v1/auth/oidc/callback",
   "/api/v1/integrations/discord/interactions",
+  "/api/v1/inbound-email",
 ];
 
 export async function proxy(request: NextRequest) {
