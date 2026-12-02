@@ -295,7 +295,49 @@ curl -X GET http://localhost:3000/api/v1/cards/CARD_ID/attachments \
   -H "Authorization: Bearer YOUR_JWT_TOKEN"
 ```
 
-### 9. Inbound Email Webhook (Card Creation)
+### 9. Discord Bot Integration
+Open Project Manager supports Discord Interactions for `/opm` slash commands (Part 1 of `#171`). For app creation and portal setup details, see the official [Discord Developer Documentation](https://docs.discord.com/developers/quick-start/getting-started).
+
+1. **Environment Configuration**:
+   Set `DISCORD_PUBLIC_KEY` and `APP_URL` on the server (plus `DISCORD_APPLICATION_ID` and `DISCORD_BOT_TOKEN` to register slash commands with Discord):
+   ```bash
+   DISCORD_PUBLIC_KEY=your_discord_application_public_key_hex
+   APP_URL=https://your-domain.com
+
+   # Used by `npm run discord:register` to register the `/opm` slash command:
+   DISCORD_APPLICATION_ID=your_discord_application_id
+   DISCORD_BOT_TOKEN=your_discord_bot_token
+   # Optional: register instantaneously to one guild during testing
+   # DISCORD_GUILD_ID=your_test_server_id
+   ```
+2. **Discord Interactions Endpoint & Slash Command Registration**:
+   - Point your Discord Application's **Interactions Endpoint URL** to:
+     ```text
+     https://your-domain.com/api/v1/integrations/discord/interactions
+     ```
+     When Discord provides `application_id` and `token`, the endpoint responds immediately within Discord's 3-second limit using an ephemeral Deferred Response (`type: 5`) and patches the final reply via Next.js `after()`.
+     - Note: Interaction ID deduplication (`seenInteractionIds`, 5-minute TTL) is kept in single-process memory, which fits single-container deployments; multi-instance deployments would need a shared store for cross-instance replay protection.
+   - Register the `/opm` command and exact option schema (`help`, `link [token]`, `whoami`, `unlink`, `list [key]`, `columns [key]`, `get [identifier]`, `move [identifier] [column]`, `create [key] [title]`, `new [title]`) using:
+     ```bash
+     npm run discord:register
+     ```
+     *(Accepted option name aliases in the handler also include `code` for `link`, `project` for `key`, `card` for `identifier`, and `destination`/`to` for `column`.)*
+3. **Account Linking (Short-Lived Single-Use Code)**:
+   - Open your **User Profile** modal in Open Project Manager, scroll to **Discord Bot**, and click **New Link Code** (calls `POST /api/v1/integrations/discord/link-code` with your interactive browser session; Bearer API tokens are rejected with `403`).
+   - Run the generated `/opm link <code_here>` command in Discord within 10 minutes.
+   - You can view and revoke linked Discord accounts at any time from the same **Discord Bot** section in your User Profile (`GET`/`DELETE /api/v1/integrations/discord/links`), or run `/opm unlink` in Discord.
+4. **Commands & Scope Notes**:
+   - `/opm whoami`: Check which OPM user is linked to your Discord account.
+   - `/opm unlink`: Unlink your Discord account.
+   - `/opm list <key>` or `/opm list <owner/key>`: List open cards in a project grouped by column (ephemeral, bounded to Discord's 2000-character limit).
+   - `/opm columns <key>` or `/opm columns <owner/key>`: List available columns in a project (ephemeral).
+   - `/opm get <KEY-123>` or `/opm get <owner/KEY-123>`: Inspect a card's status, priority, points, and assignees in an ephemeral embed.
+   - `/opm move <KEY-123> <column>`: Move a card to a designated column (ephemeral response).
+   - `/opm create <key> <title>` or `/opm create <owner/key> <title>`: Create a card in the specified project (ephemeral response).
+   - `/opm new <title>`: Quick-create a card in your default active writable project (ephemeral response).
+   - **Current Scope vs `#171`**: Card embeds link to `/projects/<projectId>` (the board page, since OPM opens cards in a modal rather than a standalone `/cards/<id>` URL). Automatic Discord gateway message-link unfurling and channel event notifications are follow-up work.
+
+### 10. Inbound Email Webhook (Card Creation)
 Create cards automatically from inbound email services (e.g. SendGrid Inbound Parse, Mailgun, Postmark, AWS SES via an HTTP relay or webhook adapter):
 ```bash
 curl -X POST http://localhost:3000/api/v1/inbound-email \
@@ -316,7 +358,7 @@ curl -X POST http://localhost:3000/api/v1/inbound-email \
 
 - **Authentication**: Set `INBOUND_EMAIL_TOKEN` on the server and pass it via `X-Inbound-Token` or `Authorization: Bearer`. User API Bearer tokens are also accepted (in which case the caller's authenticated email overrides `from`).
 - **Inbound Domain Configuration**: Set `INBOUND_EMAIL_DOMAIN` (e.g. `inbound.example.com`) so inbound routing matches your mail domain. When unset, routing is restricted exclusively to local domains (`opm.local` and `localhost`) so unrelated addresses (such as `task+tag@gmail.com`) are ignored.
-- **Relay, Payload Format & Spoofing Protection**: Inbound mail relays must shape payloads into JSON with `to`, `from`, optional `cc`, optional `subject`, `text` / `html`, optional `messageId` (or `message_id`), and DMARC/DKIM/SPF verdicts. Oversized bodies (>1 MB) or headers (>64 KB `to`/`cc`) are rejected with HTTP 200 (`accepted: false`) so relays do not retry indefinitely. Webhook requests require `dmarc: "pass"` or a domain-aligned DKIM pass matching the `from` domain (rejecting `fail`, `softfail`, `none`, `neutral`, `permerror`, `temperror`, cross-domain passes, or missing verdicts); relays should also drop DMARC-failing mail before forwarding.
+- **Relay, Payload Format & Spoofing Protection**: Inbound mail relays must shape payloads into JSON with `to`, `from`, optional `cc`, optional `subject`, `text` / `html`, optional `messageId` (or `message_id`), and DMARC/DKIM/SPF verdicts. Oversized bodies (>1 MB per field / >3 MB raw JSON) or headers (>64 KB `to`/`cc`) are rejected with HTTP 200 (`accepted: false`) so relays do not retry indefinitely. Webhook requests require `dmarc: "pass"` or a domain-aligned DKIM pass matching the `from` domain (rejecting `fail`, `softfail`, `none`, `neutral`, `permerror`, `temperror`, cross-domain passes, or missing verdicts); relays should also drop DMARC-failing mail before forwarding.
 - **Deduplication & Privacy**: Retried deliveries sharing the same `messageId` are deduplicated per project; when `messageId` is omitted, a 1-hour sliding content-hash window prevents immediate retries from duplicating cards without swallowing recurring emails. Remote images in inbound HTML/Markdown email bodies are stripped on ingest to prevent tracking pixels from firing on card view.
 - **Recipient Routing**: Specify the project key via plus-addressing (e.g. `opm+KEY@inbound.domain`, `task+KEY@inbound.domain`) or direct address (`KEY@inbound.domain` / `KEY+subtag@inbound.domain`) across `to` and `cc` headers.
 - **Sender Authorization**: The sender (`from`) must correspond to a registered OPM user with `OWNER`, `ADMIN`, or `MEMBER` permissions on the target project. Unregistered, non-member, `VIEWER`, or unauthenticated emails are safely rejected without creating cards.

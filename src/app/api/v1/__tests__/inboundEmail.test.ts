@@ -468,10 +468,40 @@ describe("POST /api/v1/inbound-email", () => {
     }
   });
 
-  it("rejects oversized raw JSON payloads with 200 accepted: false before parsing", async () => {
+  it("accepts dual text+html bodies near 1 MB each when raw JSON is between 2 MB and 3 MB", async () => {
     process.env.INBOUND_EMAIL_TOKEN = "secret-webhook-key-123";
     const user = await db.user.findUnique({ where: { id: userId } });
-    const hugeText = "a".repeat(2 * 1024 * 1024 + 100);
+    // Each field is ~950 KB (under 1 MB per-field cap), plus JSON escaping pushes raw body > 2 MB but < 3 MB
+    const textBody = "a\n".repeat(475 * 1024);
+    const htmlBody = `<p>${"b\n".repeat(475 * 1024)}</p>`;
+    const rawPayload = JSON.stringify({
+      to: `opm+${projectKey}@opm.local`,
+      from: user!.email,
+      subject: "Large dual text+html email",
+      text: textBody,
+      html: htmlBody,
+      dmarc: "pass",
+    });
+    expect(Buffer.byteLength(rawPayload, "utf8")).toBeGreaterThan(2 * 1024 * 1024);
+    expect(Buffer.byteLength(rawPayload, "utf8")).toBeLessThan(3 * 1024 * 1024);
+
+    const req = new NextRequest("http://localhost/api/v1/inbound-email", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Inbound-Token": "secret-webhook-key-123",
+      },
+      body: rawPayload,
+    });
+
+    const res = await POST(req);
+    expect(res.status).toBe(201);
+  });
+
+  it("rejects oversized raw JSON payloads (>3 MB) with 200 accepted: false before parsing", async () => {
+    process.env.INBOUND_EMAIL_TOKEN = "secret-webhook-key-123";
+    const user = await db.user.findUnique({ where: { id: userId } });
+    const hugeText = "a".repeat(3 * 1024 * 1024 + 100);
 
     const req = new NextRequest("http://localhost/api/v1/inbound-email", {
       method: "POST",

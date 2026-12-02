@@ -661,6 +661,46 @@ describe("Inbound Email", () => {
       expect(failed.valid).toBe(false);
     });
 
+    it("accepts mixed DKIM signatures when an aligned signature passes and rejects when only an unaligned one passes", () => {
+      // SendGrid composite: aligned corp.com passes while esp.example fails
+      expect(
+        validateWebhookAuthVerdicts({
+          to: `opm+${projectKey}@opm.local`,
+          from: "alice@corp.com",
+          dmarc: "none",
+          dkim: "{@corp.com : pass}, {@esp.example : fail}",
+        })
+      ).toEqual({ valid: true });
+
+      // SendGrid composite: aligned corp.com fails while third-party esp.example passes -> must reject
+      const compositeRejected = validateWebhookAuthVerdicts({
+        to: `opm+${projectKey}@opm.local`,
+        from: "alice@corp.com",
+        dmarc: "none",
+        dkim: "{@corp.com : fail}, {@esp.example : pass}",
+      });
+      expect(compositeRejected.valid).toBe(false);
+
+      // Authentication-Results: aligned corp.com passes while esp.example fails
+      expect(
+        validateWebhookAuthVerdicts({
+          to: `opm+${projectKey}@opm.local`,
+          from: "alice@corp.com",
+          dmarc: "none",
+          dkim: "dkim=pass header.d=corp.com; dkim=fail header.d=esp.example",
+        })
+      ).toEqual({ valid: true });
+
+      // Authentication-Results: aligned corp.com fails while third-party esp.example passes -> must reject
+      const authResRejected = validateWebhookAuthVerdicts({
+        to: `opm+${projectKey}@opm.local`,
+        from: "alice@corp.com",
+        dmarc: "none",
+        dkim: "dkim=fail header.d=corp.com; dkim=pass header.d=esp.example",
+      });
+      expect(authResRejected.valid).toBe(false);
+    });
+
     it("routes multi-address recipients on the inbound domain to the matching project", async () => {
       const owner = await db.user.findUnique({ where: { id: ownerId } });
       const res = await processInboundEmail({

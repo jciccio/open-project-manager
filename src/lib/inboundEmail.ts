@@ -6,6 +6,7 @@ import { verifyProjectAccess } from "@/lib/permissions";
 import { MAX_TITLE_LENGTH, MAX_DESCRIPTION_LENGTH } from "@/lib/validation/cards";
 
 export const MAX_EMAIL_BODY_BYTES = 1024 * 1024; // 1 MB cap to protect event loop
+export const MAX_RAW_INBOUND_BODY_BYTES = MAX_EMAIL_BODY_BYTES * 3; // 3 MB raw JSON cap (accommodates 1 MB text + 1 MB html + JSON escaping)
 export const MAX_RECIPIENT_HEADER_CHARS = 64 * 1024; // 64 KB cap for To/Cc recipient lists
 export const MAX_SENDER_HEADER_CHARS = 2000;
 export const FALLBACK_DEDUPE_WINDOW_MS = 60 * 60 * 1000; // 1 hour window when Message-ID is absent
@@ -56,9 +57,17 @@ function extractDkimPassedDomains(dkim: string): string[] {
   while ((match = compositeRegex.exec(dkim)) !== null) {
     domains.push(match[1].toLowerCase());
   }
-  const headerDMatch = /\bheader\.d=([a-zA-Z0-9.-]+)\b/i.exec(dkim);
-  if (headerDMatch && /\bpass\b/i.test(dkim)) {
-    domains.push(headerDMatch[1].toLowerCase());
+
+  // For Authentication-Results style headers, evaluate each semicolon-separated segment
+  // independently so a passing signature on one domain isn't attributed to another failing one.
+  for (const segment of dkim.split(";")) {
+    if (/\bpass\b/i.test(segment) && !/\b(fail|softfail|none|neutral|permerror|temperror)\b/i.test(segment)) {
+      const headerDRegex = /\bheader\.d=([a-zA-Z0-9.-]+)\b/gi;
+      let headerMatch: RegExpExecArray | null;
+      while ((headerMatch = headerDRegex.exec(segment)) !== null) {
+        domains.push(headerMatch[1].toLowerCase());
+      }
+    }
   }
   return domains;
 }
@@ -90,10 +99,6 @@ export function validateWebhookAuthVerdicts(
     return { valid: false, error: "Inbound email rejected: SPF validation failed" };
   }
 
-  if (isFailingAuthVerdict(payload.dkim)) {
-    return { valid: false, error: "Inbound email rejected: DKIM validation failed" };
-  }
-
   const senderEmail = extractSenderEmail(payload.from);
   if (!senderEmail) {
     return { valid: false, error: "Inbound email rejected: DMARC pass or aligned DKIM validation required" };
@@ -102,6 +107,10 @@ export function validateWebhookAuthVerdicts(
   const passedDomains = payload.dkim ? extractDkimPassedDomains(payload.dkim) : [];
   if (passedDomains.some((d) => domainsAlign(d, fromDomain))) {
     return { valid: true };
+  }
+
+  if (isFailingAuthVerdict(payload.dkim)) {
+    return { valid: false, error: "Inbound email rejected: DKIM validation failed" };
   }
 
   return {
