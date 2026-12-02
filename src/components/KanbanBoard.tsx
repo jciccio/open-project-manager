@@ -79,6 +79,7 @@ export default function KanbanBoard({ project, initialCardParam, initialCard }: 
   const deepLinkKey = initialCardParam ? `param:${initialCardParam}` : null;
   const prevDeepLinkKeyRef = useRef<string | null>(deepLinkKey);
   const handledDeepLinkRef = useRef<string | null>(deepLinkKey);
+  const openCardRequestRef = useRef(0);
 
   useEffect(() => {
     const prevKey = prevDeepLinkKeyRef.current;
@@ -125,6 +126,7 @@ export default function KanbanBoard({ project, initialCardParam, initialCard }: 
   }
 
   async function handleOpenCard(cardId: string) {
+    const requestId = ++openCardRequestRef.current;
     const allCards = project.columns.flatMap((col: any) => col.cards || []);
     const localCard =
       allCards.find((c: any) => c.id === cardId) || (standaloneCard?.id === cardId ? standaloneCard : null);
@@ -133,16 +135,23 @@ export default function KanbanBoard({ project, initialCardParam, initialCard }: 
       return;
     }
 
-    const res = await getCardByProjectAndParam(project.id, cardId);
-    if (res.success && res.data) {
-      setStandaloneCard(res.data);
-      openCardWithUrl(res.data.id, res.data.number);
-    } else {
+    try {
+      const res = await getCardByProjectAndParam(project.id, cardId);
+      if (openCardRequestRef.current !== requestId) return;
+      if (res.success && res.data) {
+        setStandaloneCard(res.data);
+        openCardWithUrl(res.data.id, res.data.number);
+      } else {
+        setMissingCardParam(cardId);
+      }
+    } catch {
+      if (openCardRequestRef.current !== requestId) return;
       setMissingCardParam(cardId);
     }
   }
 
   function handleCloseCard() {
+    openCardRequestRef.current += 1;
     setActiveCardId(null);
     setStandaloneCard(null);
     if (typeof window !== "undefined" && (window.location.search.includes("card") || window.location.search.includes("cardId"))) {

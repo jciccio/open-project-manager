@@ -490,4 +490,101 @@ describe("Deep linking and Copy link in modal (#270)", () => {
       window.history.replaceState({}, "", previousUrl);
     }
   });
+
+  it("ignores stale off-board card fetch when user clicks a local card before it resolves", async () => {
+    const previousUrl = window.location.pathname + window.location.search;
+    window.history.replaceState({}, "", "/projects/p1");
+    let resolveSlowFetch!: (val: { success: boolean; data: any }) => void;
+    mockGetCardByProjectAndParam.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSlowFetch = resolve;
+        })
+    );
+
+    const archivedParent = {
+      id: "card-parent-slow",
+      title: "Slow Archived Parent",
+      description: "",
+      number: 77,
+      isArchived: true,
+      priority: "LOW",
+      projectId: "p1",
+      columnId: "col-1",
+      project: { id: "p1", key: "OPM", name: "My Project" },
+      labels: [],
+      assignees: [],
+      comments: [],
+      activities: [],
+      links: [],
+      attachments: [],
+      outgoingRelations: [],
+      incomingRelations: [],
+      children: [],
+    };
+
+    try {
+      const subtask = {
+        ...mockCards[0],
+        parentId: "card-parent-slow",
+        parent: { id: "card-parent-slow", number: 77, title: "Slow Archived Parent" },
+      };
+      const projectWithSubtask = {
+        ...mockProject,
+        columns: [{ ...mockProject.columns[0], cards: [subtask, mockCards[1]] }],
+      };
+
+      renderWithProviders(<KanbanBoard project={projectWithSubtask} initialCardParam="OPM-42" />);
+
+      // Trigger slow off-board parent fetch
+      const parentLink = await screen.findByRole("button", { name: /#77 Slow Archived Parent/i });
+      fireEvent.click(parentLink);
+
+      // Before it resolves, close modal and open another local board card
+      fireEvent.click(screen.getByRole("button", { name: /close/i }));
+      fireEvent.click(screen.getByText("Refactor database"));
+      expect(await screen.findByDisplayValue("Refactor database")).toBeInTheDocument();
+      expect(window.location.search).toBe("?card=OPM-101");
+
+      // Now resolve the stale off-board request
+      resolveSlowFetch({ success: true, data: archivedParent });
+      await Promise.resolve();
+
+      // Modal and URL must stay on Refactor database (OPM-101), not be hijacked by Slow Archived Parent
+      expect(screen.getByDisplayValue("Refactor database")).toBeInTheDocument();
+      expect(screen.queryByDisplayValue("Slow Archived Parent")).not.toBeInTheDocument();
+      expect(window.location.search).toBe("?card=OPM-101");
+    } finally {
+      window.history.replaceState({}, "", previousUrl);
+    }
+  });
+
+  it("handles rejected off-board card fetch without overwriting URL", async () => {
+    const previousUrl = window.location.pathname + window.location.search;
+    window.history.replaceState({}, "", "/projects/p1?card=OPM-42");
+    mockGetCardByProjectAndParam.mockRejectedValueOnce(new Error("Network failure"));
+
+    try {
+      const subtask = {
+        ...mockCards[0],
+        parentId: "card-parent-err",
+        parent: { id: "card-parent-err", number: 66, title: "Broken Parent" },
+      };
+      const projectWithSubtask = {
+        ...mockProject,
+        columns: [{ ...mockProject.columns[0], cards: [subtask] }],
+      };
+
+      renderWithProviders(<KanbanBoard project={projectWithSubtask} initialCardParam="OPM-42" />);
+
+      const parentLink = await screen.findByRole("button", { name: /#66 Broken Parent/i });
+      fireEvent.click(parentLink);
+
+      const notice = await screen.findByText('Card "card-parent-err" was not found in this project.');
+      expect(notice).toBeInTheDocument();
+      expect(window.location.search).toBe("?card=OPM-42");
+    } finally {
+      window.history.replaceState({}, "", previousUrl);
+    }
+  });
 });
