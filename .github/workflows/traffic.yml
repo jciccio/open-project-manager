@@ -9,20 +9,61 @@ on:
 jobs:
   archive-traffic:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: write
     steps:
+      - name: Check TRAFFIC_ACTION_TOKEN secret
+        id: token
+        env:
+          TRAFFIC_ACTION_TOKEN: ${{ secrets.TRAFFIC_ACTION_TOKEN }}
+        run: |
+          if [ -z "$TRAFFIC_ACTION_TOKEN" ]; then
+            echo "::warning::TRAFFIC_ACTION_TOKEN secret is not configured. The GitHub Traffic API requires a PAT with repository push/admin access; skipping archive."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Checkout Code
+        if: steps.token.outputs.configured == 'true'
         uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
 
       - name: Archive Traffic Stats
-        uses: snok/repo-traffic-action@v0.8.2
-        with:
-          # Personal Access Token or default GITHUB_TOKEN
-          # Note: Repository Traffic API requires push/admin access.
-          # If GITHUB_TOKEN does not have traffic read rights on private repos,
-          # a Personal Access Token with repo scope can be set as TRAFFIC_ACTION_TOKEN secret.
-          repo: ${{ github.repository }}
-          traffic_branch: traffic
+        if: steps.token.outputs.configured == 'true'
         env:
-          TRAFFIC_ACTION_TOKEN: ${{ secrets.TRAFFIC_ACTION_TOKEN || secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.TRAFFIC_ACTION_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          DATE="$(date -u +%Y-%m-%d)"
+          TMP_DIR="$(mktemp -d)"
+
+          gh api "repos/${REPO}/traffic/views" > "${TMP_DIR}/views.json"
+          gh api "repos/${REPO}/traffic/clones" > "${TMP_DIR}/clones.json"
+          gh api "repos/${REPO}/traffic/popular/referrers" > "${TMP_DIR}/referrers.json"
+          gh api "repos/${REPO}/traffic/popular/paths" > "${TMP_DIR}/paths.json"
+
+          if git ls-remote --exit-code --heads origin traffic >/dev/null 2>&1; then
+            git fetch origin traffic:traffic
+            git checkout traffic
+          else
+            git checkout --orphan traffic
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+
+          mkdir -p "snapshots/${DATE}"
+          cp "${TMP_DIR}/views.json" "${TMP_DIR}/clones.json" "${TMP_DIR}/referrers.json" "${TMP_DIR}/paths.json" "snapshots/${DATE}/"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "snapshots/${DATE}"
+          if git diff --cached --quiet; then
+            echo "No traffic changes for ${DATE}."
+          else
+            git commit -m "chore: archive traffic metrics for ${DATE}"
+            git push origin traffic
+          fi

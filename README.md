@@ -2,7 +2,7 @@
 
 A lightweight, fast, and self-hosted project management web application inspired by Vikunja. Built with **Next.js 15+ (App Router)**, **TypeScript**, **Tailwind CSS**, and **SQLite / PostgreSQL + Prisma ORM (v7)**.
 
-[![CircleCI](https://img.shields.io/circleci/build/github/jciccio/open-project-manager/main?logo=circleci)](https://circleci.com/gh/jciccio/open-project-manager)
+[![CI](https://github.com/jciccio/open-project-manager/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jciccio/open-project-manager/actions/workflows/ci.yml)
 [![Tests](https://img.shields.io/badge/tests-162%20passed-emerald?logo=vitest)](https://github.com/jciccio/open-project-manager)
 [![Downloads](https://img.shields.io/github/downloads/jciccio/open-project-manager/total?logo=github&label=downloads)](https://github.com/jciccio/open-project-manager/releases)
 [![Docker](https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white)](https://github.com/jciccio/open-project-manager)
