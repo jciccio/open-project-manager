@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 
 type CardPosition = { order: number; id: string };
@@ -72,9 +73,10 @@ export async function fetchCardsByPriority(
   where: object,
   limit: number,
   direction: "asc" | "desc",
-  include: object
+  include?: Prisma.CardInclude
 ) {
   const priorities = direction === "asc" ? PRIORITIES_ASC : PRIORITIES_DESC;
+  const resolvedInclude = include && Object.keys(include).length > 0 ? include : undefined;
   const cards: any[] = [];
 
   if (direction === "asc") {
@@ -85,7 +87,7 @@ export async function fetchCardsByPriority(
       },
       orderBy: [{ order: "asc" }, { id: "asc" }],
       take: limit,
-      include,
+      include: resolvedInclude,
     });
     cards.push(...unrecognized);
   }
@@ -100,7 +102,7 @@ export async function fetchCardsByPriority(
       },
       orderBy: [{ order: "asc" }, { id: "asc" }],
       take: remaining,
-      include,
+      include: resolvedInclude,
     });
 
     cards.push(...rows);
@@ -114,7 +116,7 @@ export async function fetchCardsByPriority(
       },
       orderBy: [{ order: "asc" }, { id: "asc" }],
       take: remaining,
-      include,
+      include: resolvedInclude,
     });
     cards.push(...unrecognized);
   }

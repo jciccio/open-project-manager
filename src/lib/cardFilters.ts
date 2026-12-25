@@ -492,5 +492,8 @@ export const McpListCardsArgsSchema = z
     limit: z.union([z.number(), z.string().regex(/^\d+$/)]).nullish(),
     cursor: z.string().nullish(),
     after: z.string().nullish(),
+    compact: z.boolean().nullish(),
+    includeDescription: z.boolean().nullish(),
+    fields: z.array(z.string()).nullish(),
   })
   .passthrough();
