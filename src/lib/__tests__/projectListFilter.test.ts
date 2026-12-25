@@ -40,13 +40,16 @@ const ids = (projects: ListableProject[]) => projects.map((p) => p.id);
 
 describe("parseProjectListQuery", () => {
   it("reads valid values and falls back to defaults for unknown ones", () => {
-    expect(parseProjectListQuery({ q: "web", role: "shared", visibility: "INTERNAL", sort: "nameDesc" })).toEqual({
+    expect(
+      parseProjectListQuery({ q: "web", role: "shared", visibility: "INTERNAL", status: "MAINTENANCE", sort: "nameDesc" })
+    ).toEqual({
       search: "web",
       role: "shared",
       visibility: "INTERNAL",
+      status: "MAINTENANCE",
       sort: "nameDesc",
     });
-    expect(parseProjectListQuery({ role: "admin", visibility: "public", sort: "random" })).toEqual(
+    expect(parseProjectListQuery({ role: "admin", visibility: "public", status: "unknown", sort: "random" })).toEqual(
       DEFAULT_PROJECT_LIST_QUERY
     );
   });
@@ -77,29 +80,33 @@ describe("isProjectListFiltered", () => {
   it("ignores sort and whitespace-only search", () => {
     expect(isProjectListFiltered(query({ sort: "nameAsc", search: "  " }))).toBe(false);
     expect(isProjectListFiltered(query({ visibility: "PRIVATE" }))).toBe(true);
+    expect(isProjectListFiltered(query({ status: "MAINTENANCE" }))).toBe(true);
   });
 });
 
 describe("filterProjects", () => {
   const projects = [
-    project("alpha", { name: "Website Redesign", description: "Marketing site" }),
-    project("beta", { name: "Mobile App", key: "MOB", visibility: "INTERNAL" }),
+    project("alpha", { name: "Website Redesign", description: "Marketing site", status: "ACTIVE" }),
+    project("beta", { name: "Mobile App", key: "MOB", visibility: "INTERNAL", status: "MAINTENANCE", statusNote: "App only; web stays active" }),
     project("gamma", {
       name: "Shared Board",
       userId: "someone-else",
       members: [{ userId: ME, role: "MEMBER" }],
+      status: "ACTIVE",
     }),
     project("delta", {
       name: "Co-owned",
       userId: "someone-else",
       members: [{ userId: ME, role: "OWNER" }],
+      status: "MAINTENANCE",
     }),
   ];
 
-  it("matches the search against name, key and description, ignoring case", () => {
+  it("matches the search against name, key, description and statusNote, ignoring case", () => {
     expect(ids(filterProjects(projects, query({ search: "website" }), ME))).toEqual(["alpha"]);
     expect(ids(filterProjects(projects, query({ search: "mob" }), ME))).toEqual(["beta"]);
     expect(ids(filterProjects(projects, query({ search: "MARKETING" }), ME))).toEqual(["alpha"]);
+    expect(ids(filterProjects(projects, query({ search: "app only" }), ME))).toEqual(["beta"]);
   });
 
   it("splits owned from shared by the caller's role", () => {
@@ -107,9 +114,12 @@ describe("filterProjects", () => {
     expect(ids(filterProjects(projects, query({ role: "shared" }), ME))).toEqual(["gamma"]);
   });
 
-  it("filters by visibility and combines with the other filters", () => {
+  it("filters by visibility and status and combines with the other filters", () => {
     expect(ids(filterProjects(projects, query({ visibility: "INTERNAL" }), ME))).toEqual(["beta"]);
     expect(ids(filterProjects(projects, query({ visibility: "PRIVATE", role: "shared" }), ME))).toEqual(["gamma"]);
+    expect(ids(filterProjects(projects, query({ status: "MAINTENANCE" }), ME))).toEqual(["beta", "delta"]);
+    expect(ids(filterProjects(projects, query({ status: "ACTIVE" }), ME))).toEqual(["alpha", "gamma"]);
+    expect(ids(filterProjects(projects, query({ status: "MAINTENANCE", visibility: "PRIVATE" }), ME))).toEqual(["delta"]);
     expect(filterProjects(projects, query({ visibility: "INTERNAL", search: "website" }), ME)).toEqual([]);
   });
 });

@@ -70,13 +70,15 @@ const stats = (open: number): ProjectStats => ({
 });
 
 const projects = [
-  buildProject("web", "Website", { createdAt: new Date("2026-03-01T00:00:00Z") }),
+  buildProject("web", "Website", { createdAt: new Date("2026-03-01T00:00:00Z"), status: "ACTIVE" }),
   buildProject("ops", "Operations", {
     userId: "someone-else",
     members: [{ userId: ME, role: "MEMBER" }],
     createdAt: new Date("2026-02-01T00:00:00Z"),
+    status: "MAINTENANCE",
+    statusNote: "App only; site stays active",
   }),
-  buildProject("api", "API Platform", { visibility: "INTERNAL", createdAt: new Date("2026-01-01T00:00:00Z") }),
+  buildProject("api", "API Platform", { visibility: "INTERNAL", createdAt: new Date("2026-01-01T00:00:00Z"), status: "ACTIVE" }),
 ];
 const projectStats = { web: stats(1), ops: stats(7), api: stats(3) };
 
@@ -122,8 +124,19 @@ describe("dashboard project filters and sorting", () => {
     expect(window.location.search).toBe("?q=web");
   });
 
-  it("filters by role and visibility", () => {
+  it("filters by role, visibility, and status, and shows maintenance badge and status note", () => {
     renderDashboard();
+    expect(screen.getByTestId("maintenance-badge")).toHaveTextContent("Maintenance");
+    expect(screen.getByTestId("maintenance-status-note")).toHaveTextContent("App only; site stays active");
+
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "MAINTENANCE" } });
+    expect(projectNames()).toEqual(["Operations"]);
+    expect(window.location.search).toBe("?status=MAINTENANCE");
+
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "ACTIVE" } });
+    expect(projectNames()).toEqual(["Website", "API Platform"]);
+
+    fireEvent.change(screen.getByLabelText("Status"), { target: { value: "all" } });
     fireEvent.change(screen.getByLabelText("Role"), { target: { value: "shared" } });
     expect(projectNames()).toEqual(["Operations"]);
 

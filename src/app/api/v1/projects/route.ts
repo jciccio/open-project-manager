@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { getApiSession } from "@/lib/auth";
 import { getProjects, createProject } from "@/lib/services/projects";
 import { serviceErrorResponse } from "@/lib/api/serviceErrorResponse";
+import { ProjectStatusFilterApiSchema } from "@/lib/validation/projects";
+import { parseInput } from "@/lib/validation/errors";
 
 export async function GET(request: NextRequest) {
   const session = await getApiSession(request);
@@ -10,6 +12,19 @@ export async function GET(request: NextRequest) {
   }
 
   const { searchParams } = new URL(request.url);
+  const rawStatus = searchParams.get("status");
+  if (rawStatus !== null) {
+    const parsedStatus = parseInput(ProjectStatusFilterApiSchema, rawStatus);
+    if (!parsedStatus.success) {
+      return NextResponse.json({ error: parsedStatus.error }, { status: 400 });
+    }
+    const res = await getProjects(session.userId, { status: parsedStatus.data });
+    if (!res.success) {
+      return serviceErrorResponse(res);
+    }
+    return NextResponse.json({ success: true, data: res.data });
+  }
+
   const isArchived = searchParams.get("archived") === "true";
 
   const res = await getProjects(session.userId, isArchived);

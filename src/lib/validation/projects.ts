@@ -2,6 +2,7 @@ import { z } from "zod";
 import type { ProjectVisibility } from "@/lib/permissions";
 
 export const MAX_PROJECT_NAME_LENGTH = 200;
+export const MAX_PROJECT_STATUS_NOTE_LENGTH = 200;
 
 export const PROJECT_NAME_REQUIRED_ERROR = "Project name is required";
 
@@ -14,3 +15,64 @@ export const ProjectNameSchema = z
 export const PROJECT_VISIBILITIES = ["PRIVATE", "INTERNAL"] as const satisfies readonly ProjectVisibility[];
 
 export const ProjectVisibilitySchema = z.enum(PROJECT_VISIBILITIES);
+
+export const PROJECT_STATUSES = ["ACTIVE", "MAINTENANCE", "ARCHIVED"] as const;
+export type ProjectStatus = (typeof PROJECT_STATUSES)[number];
+
+export const PROJECT_STATUS_FILTERS_API = ["ACTIVE", "MAINTENANCE", "ARCHIVED", "ALL"] as const;
+export type ProjectStatusApiFilter = (typeof PROJECT_STATUS_FILTERS_API)[number];
+
+export const ProjectStatusSchema = z.preprocess(
+  (val) => (typeof val === "string" ? val.trim().toUpperCase() : val),
+  z.enum(PROJECT_STATUSES, {
+    error: `Status must be one of: ${PROJECT_STATUSES.join(", ")}`,
+  })
+);
+
+export const ProjectStatusFilterApiSchema = z.preprocess(
+  (val) => (typeof val === "string" ? val.trim().toUpperCase() : val),
+  z.enum(PROJECT_STATUS_FILTERS_API, {
+    error: `Status filter must be one of: ${PROJECT_STATUS_FILTERS_API.join(", ")}`,
+  })
+);
+
+export const ProjectStatusNoteSchema = z
+  .string()
+  .trim()
+  .max(
+    MAX_PROJECT_STATUS_NOTE_LENGTH,
+    `Status note must be ${MAX_PROJECT_STATUS_NOTE_LENGTH} characters or fewer`
+  )
+  .transform((value) => (value === "" ? null : value))
+  .nullable();
+
+export function resolveProjectStatusUpdate(input: {
+  status?: ProjectStatus;
+  isArchived?: boolean;
+  currentStatus?: string | null;
+}): { ok: true; status?: ProjectStatus; isArchived?: boolean } | { ok: false; error: string } {
+  const { status, isArchived, currentStatus } = input;
+  if (status !== undefined && isArchived !== undefined) {
+    if ((status === "ARCHIVED") !== isArchived) {
+      return {
+        ok: false,
+        error: "Conflicting status and isArchived values: ARCHIVED requires isArchived=true and non-ARCHIVED requires isArchived=false",
+      };
+    }
+    return { ok: true, status, isArchived };
+  }
+  if (status !== undefined) {
+    return { ok: true, status, isArchived: status === "ARCHIVED" };
+  }
+  if (isArchived !== undefined) {
+    if (isArchived) {
+      return { ok: true, status: "ARCHIVED", isArchived: true };
+    }
+    return {
+      ok: true,
+      status: currentStatus === "MAINTENANCE" ? "MAINTENANCE" : "ACTIVE",
+      isArchived: false,
+    };
+  }
+  return { ok: true };
+}

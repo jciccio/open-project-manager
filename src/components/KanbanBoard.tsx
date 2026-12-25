@@ -22,6 +22,7 @@ import {
   Lock,
   Globe,
   Webhook,
+  Wrench,
   X,
 } from "lucide-react";
 import Link from "next/link";
@@ -503,6 +504,22 @@ export default function KanbanBoard({ project, initialCardParam, initialCard }: 
         </div>
       )}
 
+      {/* Maintenance Banner */}
+      {!project.isArchived && project.status === "MAINTENANCE" && (
+        <div
+          className="bg-amber-500/10 border-b border-amber-500/25 px-6 py-2 flex items-center justify-between text-xs text-amber-800 dark:text-amber-300 shrink-0"
+          data-testid="maintenance-banner"
+        >
+          <div className="flex items-center gap-2 font-medium">
+            <Wrench className="h-4 w-4 text-amber-500 shrink-0" aria-hidden="true" />
+            <span>
+              {t("kanban.maintenanceBanner")}
+              {project.statusNote ? ` — ${project.statusNote}` : ""}
+            </span>
+          </div>
+        </div>
+      )}
+
       {missingCardParam && (
         <div
           role="status"
@@ -628,6 +645,12 @@ export default function KanbanBoard({ project, initialCardParam, initialCard }: 
                 {project.isArchived && (
                   <span className="rounded-md bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 border border-amber-500/20">
                     {t("projectCard.archivedBadge")}
+                  </span>
+                )}
+                {!project.isArchived && project.status === "MAINTENANCE" && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 border border-amber-500/25">
+                    <Wrench className="h-2.5 w-2.5" aria-hidden="true" />
+                    <span>{t("projectCard.maintenanceBadge")}</span>
                   </span>
                 )}
               </div>

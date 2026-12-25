@@ -52,6 +52,8 @@ model Project {
   color       String   @default("#6366f1")
   visibility  String   @default("PRIVATE")
   isArchived  Boolean  @default(false)
+  status      String   @default("ACTIVE") // ACTIVE | MAINTENANCE | ARCHIVED
+  statusNote  String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

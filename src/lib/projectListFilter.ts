@@ -2,6 +2,7 @@ import type { ProjectStats } from "@/lib/services/projectStats";
 
 export const PROJECT_ROLE_FILTERS = ["all", "owned", "shared"] as const;
 export const PROJECT_VISIBILITY_FILTERS = ["all", "PRIVATE", "INTERNAL"] as const;
+export const PROJECT_STATUS_FILTERS = ["all", "ACTIVE", "MAINTENANCE"] as const;
 export const PROJECT_SORTS = [
   "newest",
   "oldest",
@@ -14,12 +15,14 @@ export const PROJECT_SORTS = [
 
 export type ProjectRoleFilter = (typeof PROJECT_ROLE_FILTERS)[number];
 export type ProjectVisibilityFilter = (typeof PROJECT_VISIBILITY_FILTERS)[number];
+export type ProjectStatusFilter = (typeof PROJECT_STATUS_FILTERS)[number];
 export type ProjectSort = (typeof PROJECT_SORTS)[number];
 
 export interface ProjectListQuery {
   search: string;
   role: ProjectRoleFilter;
   visibility: ProjectVisibilityFilter;
+  status: ProjectStatusFilter;
   sort: ProjectSort;
 }
 
@@ -27,6 +30,7 @@ export const DEFAULT_PROJECT_LIST_QUERY: ProjectListQuery = {
   search: "",
   role: "all",
   visibility: "all",
+  status: "all",
   sort: "newest",
 };
 
@@ -37,6 +41,8 @@ export interface ListableProject {
   key?: string;
   description: string | null;
   visibility?: string;
+  status?: string;
+  statusNote?: string | null;
   members?: Array<{ userId: string; role: string }>;
   createdAt: Date | string;
 }
@@ -54,6 +60,7 @@ export function parseProjectListQuery(params: SearchParams): ProjectListQuery {
     search: search ?? "",
     role: pick(PROJECT_ROLE_FILTERS, params.role, DEFAULT_PROJECT_LIST_QUERY.role),
     visibility: pick(PROJECT_VISIBILITY_FILTERS, params.visibility, DEFAULT_PROJECT_LIST_QUERY.visibility),
+    status: pick(PROJECT_STATUS_FILTERS, params.status, DEFAULT_PROJECT_LIST_QUERY.status),
     sort: pick(PROJECT_SORTS, params.sort, DEFAULT_PROJECT_LIST_QUERY.sort),
   };
 }
@@ -64,6 +71,7 @@ export function projectListQueryString(query: ProjectListQuery, existing = ""): 
     ["q", query.search.trim() ? query.search : "", DEFAULT_PROJECT_LIST_QUERY.search],
     ["role", query.role, DEFAULT_PROJECT_LIST_QUERY.role],
     ["visibility", query.visibility, DEFAULT_PROJECT_LIST_QUERY.visibility],
+    ["status", query.status, DEFAULT_PROJECT_LIST_QUERY.status],
     ["sort", query.sort, DEFAULT_PROJECT_LIST_QUERY.sort],
   ];
   for (const [name, value, fallback] of entries) {
@@ -78,7 +86,8 @@ export function isProjectListFiltered(query: ProjectListQuery): boolean {
   return (
     query.search.trim() !== "" ||
     query.role !== DEFAULT_PROJECT_LIST_QUERY.role ||
-    query.visibility !== DEFAULT_PROJECT_LIST_QUERY.visibility
+    query.visibility !== DEFAULT_PROJECT_LIST_QUERY.visibility ||
+    query.status !== DEFAULT_PROJECT_LIST_QUERY.status
   );
 }
 
@@ -96,7 +105,7 @@ export function filterProjects<P extends ListableProject>(
   const needle = query.search.trim().toLocaleLowerCase();
   return projects.filter((project) => {
     if (needle) {
-      const haystack = [project.name, project.key, project.description]
+      const haystack = [project.name, project.key, project.description, project.statusNote]
         .filter(Boolean)
         .join("\n")
         .toLocaleLowerCase();
@@ -105,6 +114,7 @@ export function filterProjects<P extends ListableProject>(
     if (query.role === "owned" && !ownsProject(project, userId)) return false;
     if (query.role === "shared" && ownsProject(project, userId)) return false;
     if (query.visibility !== "all" && (project.visibility ?? "PRIVATE") !== query.visibility) return false;
+    if (query.status !== "all" && (project.status ?? "ACTIVE") !== query.status) return false;
     return true;
   });
 }
