@@ -38,13 +38,25 @@ import * as projectsService from "@/lib/services/projects";
 import * as relationsService from "@/lib/services/relations";
 import type { z } from "zod";
 import {
-  buildCardWhere,
-  parseCardOrderBy,
-  countCards,
-  validateCardGroupBy,
   McpCountCardsArgsSchema,
   McpListCardsArgsSchema,
+  buildCardWhere,
+  countCards,
+  parseCardOrderBy,
+  validateCardGroupBy,
 } from "@/lib/cardFilters";
+import {
+  DETAIL_CARD_FIELDS,
+  LIST_CARD_FIELDS,
+  buildDetailCardInclude,
+  buildListCardInclude,
+  parseCardFields,
+  parseOptionalBoolean,
+  shapeDetailCard,
+  shapeListCard,
+  toCompactComment,
+  toCompactWriteCard,
+} from "@/mcp/responseShaping";
 
 const DEFAULT_LIST_CARDS_LIMIT = 100;
 
@@ -122,6 +134,21 @@ function narrowMcpCard<T extends Record<string, any>>(card: T): Omit<T, "comment
   return cleanCard as Omit<T, "comments" | "activities" | "links">;
 }
 
+async function formatWriteCard(card: Record<string, any>, compact: boolean | undefined, narrow = false) {
+  if (compact) {
+    let projectKey: string | null = card.project?.key ?? null;
+    if (!projectKey && typeof card.identifier !== "string" && card.projectId) {
+      const project = await db.project.findUnique({
+        where: { id: card.projectId },
+        select: { key: true },
+      });
+      projectKey = project?.key ?? null;
+    }
+    return toCompactWriteCard(card, projectKey);
+  }
+  return narrow ? narrowMcpCard(card) : card;
+}
+
 function filterJsonArg(value: unknown) {
   return value !== null && typeof value === "object" ? JSON.stringify(value) : value;
 }
@@ -133,13 +160,25 @@ function emptyToNull(value: unknown) {
 export const MCP_TOOLS = [
   {
     name: "list_projects",
-    description: "List all projects in the workspace, optionally filtering by archived status.",
+    description: "List all projects in the workspace, optionally filtering by archived status or key, with options to omit descriptions or return compact summaries.",
     inputSchema: {
       type: "object",
       properties: {
         isArchived: {
           type: "boolean",
           description: "Whether to list archived projects (default: false)",
+        },
+        key: {
+          type: "string",
+          description: "Optional project key to look up (case-insensitive, e.g. OPM)",
+        },
+        includeDescription: {
+          type: "boolean",
+          description: "Include project descriptions in results (default: true; set false to reduce payload size)",
+        },
+        compact: {
+          type: "boolean",
+          description: "If true, return minimal project summaries ({id, key, name, isArchived, _count}) without descriptions or timestamps",
         },
         userId: {
           type: "string",
@@ -365,6 +404,19 @@ export const MCP_TOOLS = [
           type: "string",
           description: "The nextCursor value from the previous page (returns the cards after it). Cursor pagination is only supported with orderBy='order'; other sort orders return nextCursor: null.",
         },
+        compact: {
+          type: "boolean",
+          description: "If true, omit descriptions and nested relations (labels, assignees, type, parent, children) and return compact card summaries including identifier",
+        },
+        includeDescription: {
+          type: "boolean",
+          description: "Include card descriptions (default: true, or false when compact is true)",
+        },
+        fields: {
+          type: "array",
+          items: { type: "string", enum: [...LIST_CARD_FIELDS] },
+          description: "Explicit list of card fields to return (e.g. ['identifier', 'title', 'columnId', 'priority'])",
+        },
       },
     },
     annotations: {
@@ -420,11 +472,28 @@ export const MCP_TOOLS = [
   },
   {
     name: "get_card",
-    description: "Retrieve complete details for a specific task card including comments, labels, assignees, links, parent, and child cards.",
+    description: "Retrieve details for a specific task card, with optional compact mode, comment/description toggles, or explicit field projection.",
     inputSchema: {
       type: "object",
       properties: {
         id: { type: "string", description: "Task card ID" },
+        compact: {
+          type: "boolean",
+          description: "If true, omit description, comments, links, project, labels, assignees, parent, and children",
+        },
+        includeComments: {
+          type: "boolean",
+          description: "Include card comments (default: true, or false when compact is true)",
+        },
+        includeDescription: {
+          type: "boolean",
+          description: "Include card description (default: true, or false when compact is true)",
+        },
+        fields: {
+          type: "array",
+          items: { type: "string", enum: [...DETAIL_CARD_FIELDS] },
+          description: "Explicit list of card fields to return (e.g. ['identifier', 'title', 'columnId', 'priority'])",
+        },
       },
       required: ["id"],
     },
@@ -435,11 +504,28 @@ export const MCP_TOOLS = [
   },
   {
     name: "get_card_by_identifier",
-    description: "Retrieve complete task card details using human-readable identifier (e.g. OPM-42 or PROJ-1).",
+    description: "Retrieve task card details using human-readable identifier (e.g. OPM-42 or PROJ-1), with optional compact mode, comment/description toggles, or explicit field projection.",
     inputSchema: {
       type: "object",
       properties: {
         identifier: { type: "string", description: "Human-readable identifier like OPM-42" },
+        compact: {
+          type: "boolean",
+          description: "If true, omit description, comments, links, project, labels, assignees, parent, and children",
+        },
+        includeComments: {
+          type: "boolean",
+          description: "Include card comments (default: true, or false when compact is true)",
+        },
+        includeDescription: {
+          type: "boolean",
+          description: "Include card description (default: true, or false when compact is true)",
+        },
+        fields: {
+          type: "array",
+          items: { type: "string", enum: [...DETAIL_CARD_FIELDS] },
+          description: "Explicit list of card fields to return (e.g. ['identifier', 'title', 'columnId', 'priority'])",
+        },
         userId: { type: "string", description: "Owner user ID (defaults to active session/admin)" },
       },
       required: ["identifier"],
@@ -467,6 +553,7 @@ export const MCP_TOOLS = [
         labelIds: { type: "array", items: { type: "string" }, description: "Optional list of label IDs to attach to the card" },
         assigneeIds: { type: "array", items: { type: "string" }, description: "Optional list of assigned user IDs" },
         typeId: { type: "string", description: "Optional card type ID" },
+        compact: { type: "boolean", description: "If true, return only {id, identifier, projectId, columnId, number, title, updatedAt}" },
       },
       required: ["projectId", "columnId", "title"],
     },
@@ -493,6 +580,7 @@ export const MCP_TOOLS = [
         labelIds: { type: "array", items: { type: "string" }, description: "Updated list of label IDs (pass [] to clear)" },
         assigneeIds: { type: "array", items: { type: "string" }, description: "Optional list of assigned user IDs" },
         typeId: { type: "string", description: "Updated card type ID or empty string to clear" },
+        compact: { type: "boolean", description: "If true, return only {id, identifier, projectId, columnId, number, title, updatedAt}" },
       },
       required: ["id"],
     },
@@ -510,6 +598,7 @@ export const MCP_TOOLS = [
         id: { type: "string", description: "Card ID to move" },
         targetColumnId: { type: "string", description: "Target column ID" },
         newOrder: { type: "number", description: "New order position index (default: 0)" },
+        compact: { type: "boolean", description: "If true, return only {id, identifier, projectId, columnId, number, title, updatedAt}" },
       },
       required: ["id", "targetColumnId"],
     },
@@ -532,6 +621,7 @@ export const MCP_TOOLS = [
           description:
             "Optional column in the target project. Default: the column with the same name, else the first column in the same state group, else the first column",
         },
+        compact: { type: "boolean", description: "If true, return compact card summary alongside moved identifiers" },
       },
       required: ["id", "targetProjectId"],
     },
@@ -588,6 +678,7 @@ export const MCP_TOOLS = [
       type: "object",
       properties: {
         id: { type: "string", description: "Card ID to archive" },
+        compact: { type: "boolean", description: "If true, return only {id, identifier, projectId, columnId, number, title, updatedAt}" },
       },
       required: ["id"],
     },
@@ -603,6 +694,7 @@ export const MCP_TOOLS = [
       type: "object",
       properties: {
         id: { type: "string", description: "Card ID to unarchive" },
+        compact: { type: "boolean", description: "If true, return only {id, identifier, projectId, columnId, number, title, updatedAt}" },
       },
       required: ["id"],
     },
@@ -619,6 +711,7 @@ export const MCP_TOOLS = [
       properties: {
         cardId: { type: "string", description: "Target card ID" },
         content: { type: "string", description: "Comment body text" },
+        compact: { type: "boolean", description: "If true, return only {id, cardId, createdAt}" },
       },
       required: ["cardId", "content"],
     },
@@ -715,6 +808,7 @@ export const MCP_TOOLS = [
       properties: {
         commentId: { type: "string", description: "Target comment ID" },
         content: { type: "string", description: "New comment body text" },
+        compact: { type: "boolean", description: "If true, return only {id, cardId, createdAt}" },
       },
       required: ["commentId", "content"],
     },
@@ -1056,8 +1150,55 @@ export async function executeMcpTool(
   switch (name) {
     case "list_projects": {
       const isArchived = args.isArchived ?? false;
+      const compact = parseOptionalBoolean(args.compact, "compact") ?? false;
+      const includeDescription = parseOptionalBoolean(args.includeDescription, "includeDescription");
+      const keyFilter =
+        typeof args.key === "string" && args.key.trim() ? args.key.trim().toUpperCase() : undefined;
+
+      const where: Prisma.ProjectWhereInput = {
+        OR: accessibleProjectsFilter(userId),
+        isArchived,
+        ...(keyFilter ? { key: keyFilter } : {}),
+      };
+
+      if (compact) {
+        const projects = await db.project.findMany({
+          where,
+          orderBy: { createdAt: "desc" },
+          select: {
+            id: true,
+            key: true,
+            name: true,
+            isArchived: true,
+            ...(includeDescription === true ? { description: true } : {}),
+            _count: { select: { cards: true, columns: true } },
+          },
+        });
+        return { success: true, projects };
+      }
+
+      if (includeDescription === false) {
+        const projects = await db.project.findMany({
+          where,
+          orderBy: { createdAt: "desc" },
+          select: {
+            id: true,
+            userId: true,
+            name: true,
+            key: true,
+            color: true,
+            visibility: true,
+            isArchived: true,
+            createdAt: true,
+            updatedAt: true,
+            _count: { select: { cards: true, columns: true } },
+          },
+        });
+        return { success: true, projects };
+      }
+
       const projects = await db.project.findMany({
-        where: { OR: accessibleProjectsFilter(userId), isArchived },
+        where,
         orderBy: { createdAt: "desc" },
         include: {
           _count: { select: { cards: true, columns: true } },
@@ -1267,15 +1408,11 @@ export async function executeMcpTool(
       const after = cursorVal ? decodeCardCursor(String(cursorVal)) : null;
       if (cursorVal && !after) throw new Error("Invalid cursor");
 
-      const includeOptions = {
-        column: { select: { name: true, group: true } },
-        type: true,
-        labels: { include: { label: true } },
-        assignees: { include: { user: { select: { id: true, name: true, email: true } } } },
-        parent: { select: { id: true, number: true, title: true } },
-        children: { select: { id: true, number: true, title: true, completedAt: true } },
-        _count: { select: { comments: true } },
-      };
+      const compact = parseOptionalBoolean(validatedArgs.compact, "compact") ?? false;
+      const includeDescription = parseOptionalBoolean(validatedArgs.includeDescription, "includeDescription");
+      const fields = parseCardFields(validatedArgs.fields, LIST_CARD_FIELDS);
+      const includeOptions = buildListCardInclude({ compact, fields });
+      const shapeOpts = { compact, includeDescription, fields };
 
       if (sortRes.sort.field === "priority") {
         const { cards, nextCursor } = await fetchCardsByPriority(
@@ -1284,43 +1421,37 @@ export async function executeMcpTool(
           sortRes.sort.direction,
           includeOptions
         );
-        return { success: true, cards, nextCursor };
+        return { success: true, cards: cards.map((card) => shapeListCard(card, shapeOpts)), nextCursor };
       }
 
       const queryOptions: any = {
         ...cardPageQuery(filterRes.where, after, limit, sortRes.sort),
-        include: includeOptions,
+        ...(includeOptions ? { include: includeOptions } : {}),
       };
 
       const rows = await db.card.findMany(queryOptions);
       const { cards, nextCursor } = cardPage(rows, limit, sortRes.sort.field);
-      return { success: true, cards, nextCursor };
+      return { success: true, cards: cards.map((card) => shapeListCard(card, shapeOpts)), nextCursor };
     }
 
     case "get_card": {
+      const compact = parseOptionalBoolean(args.compact, "compact") ?? false;
+      const includeComments = parseOptionalBoolean(args.includeComments, "includeComments");
+      const includeDescription = parseOptionalBoolean(args.includeDescription, "includeDescription");
+      const fields = parseCardFields(args.fields, DETAIL_CARD_FIELDS);
+      const include = buildDetailCardInclude({ compact, includeComments, fields });
+      const resolvedInclude = Object.keys(include).length > 0 ? include : undefined;
+
       const card = await db.card.findUnique({
         where: { id: args.id },
-        include: {
-          column: true,
-          project: true,
-          type: true,
-          labels: { include: { label: true } },
-          comments: { orderBy: { createdAt: "desc" } },
-          assignees: { include: { user: { select: { id: true, name: true, email: true } } } },
-          parent: { select: { id: true, number: true, title: true } },
-          children: { select: { id: true, number: true, title: true, completedAt: true } },
-          links: true,
-        },
+        include: resolvedInclude,
       });
       if (!card || !(await verifyProjectAccess(card.projectId, userId, "VIEWER"))) {
         throw new Error(`Card with ID ${args.id} not found.`);
       }
       return {
         success: true,
-        card: {
-          ...card,
-          identifier: `${card.project.key}-${card.number}`,
-        },
+        card: shapeDetailCard(card, { compact, includeComments, includeDescription, fields }),
       };
     }
 
@@ -1336,21 +1467,16 @@ export async function executeMcpTool(
         throw new Error(`Invalid sequence number in identifier '${clean}'.`);
       }
 
-      const include = {
-        column: true,
-        project: true,
-        type: true,
-        labels: { include: { label: true } },
-        comments: { orderBy: { createdAt: "desc" } },
-        assignees: { include: { user: { select: { id: true, name: true, email: true } } } },
-        parent: { select: { id: true, number: true, title: true } },
-        children: { select: { id: true, number: true, title: true, completedAt: true } },
-        links: true,
-      } satisfies Prisma.CardInclude;
+      const compact = parseOptionalBoolean(args.compact, "compact") ?? false;
+      const includeComments = parseOptionalBoolean(args.includeComments, "includeComments");
+      const includeDescription = parseOptionalBoolean(args.includeDescription, "includeDescription");
+      const fields = parseCardFields(args.fields, DETAIL_CARD_FIELDS);
+      const include = buildDetailCardInclude({ compact, includeComments, fields });
+      const resolvedInclude = Object.keys(include).length > 0 ? include : undefined;
 
       let card = await db.card.findFirst({
         where: { number: num, project: { key, OR: accessibleProjectsFilter(userId) } },
-        include,
+        include: resolvedInclude,
       });
       if (!card) {
         const movedId = await cardTransferService.findMovedCardId(key, num, {
@@ -1359,7 +1485,7 @@ export async function executeMcpTool(
         if (movedId) {
           card = await db.card.findFirst({
             where: { id: movedId, project: { OR: accessibleProjectsFilter(userId) } },
-            include,
+            include: resolvedInclude,
           });
         }
       }
@@ -1367,44 +1493,45 @@ export async function executeMcpTool(
       if (!card) throw new Error(`Card with identifier '${clean}' not found.`);
       return {
         success: true,
-        card: {
-          ...card,
-          identifier: `${card.project.key}-${card.number}`,
-        },
+        card: shapeDetailCard(card, { compact, includeComments, includeDescription, fields }),
       };
     }
 
     case "create_card": {
-      const input = parseToolInput(CardCreateSchema, args);
+      const compact = parseOptionalBoolean(args.compact, "compact");
+      const input = parseToolInput(CardCreateSchema, args, ["compact"]);
       const card = unwrapService(
         await cardsService.createCard(input, userId),
         `Project with ID ${input.projectId} not found.`,
         "Insufficient permission: creating a card requires MEMBER on this project."
       );
-      return { success: true, card: narrowMcpCard(card) };
+      return { success: true, card: await formatWriteCard(card, compact, true) };
     }
 
     case "update_card": {
-      const input = parseToolInput(CardUpdateSchema, args);
+      const compact = parseOptionalBoolean(args.compact, "compact");
+      const input = parseToolInput(CardUpdateSchema, args, ["compact"]);
       const card = unwrapService(
         await cardsService.updateCard(args.id, input, userId),
         `Card with ID ${args.id} not found.`,
         "Insufficient permission: updating a card requires MEMBER on this project."
       );
-      return { success: true, card: narrowMcpCard(card) };
+      return { success: true, card: await formatWriteCard(card, compact, true) };
     }
 
     case "move_card": {
+      const compact = parseOptionalBoolean(args.compact, "compact");
       const newOrder = typeof args.newOrder === "number" ? args.newOrder : 0;
       const card = unwrapService(
         await cardsService.moveCard(args.id, args.targetColumnId, newOrder, userId),
         `Card with ID ${args.id} not found.`,
         "Insufficient permission: moving a card requires MEMBER on this project."
       );
-      return { success: true, card };
+      return { success: true, card: await formatWriteCard(card, compact) };
     }
 
     case "move_card_to_project": {
+      const compact = parseOptionalBoolean(args.compact, "compact");
       const res = await cardTransferService.moveCardToProject(args.id, args.targetProjectId, userId, {
         columnId: typeof args.targetColumnId === "string" ? args.targetColumnId : undefined,
       });
@@ -1416,7 +1543,11 @@ export async function executeMcpTool(
         `Card with ID ${args.id} not found.`,
         "Insufficient permission: moving a card to another project requires MEMBER on this project."
       );
-      return { success: true, card: result.card, moved: result.moved };
+      return {
+        success: true,
+        card: result.card ? await formatWriteCard(result.card, compact) : result.card,
+        moved: result.moved,
+      };
     }
 
     case "reorder_cards": {
@@ -1438,24 +1569,27 @@ export async function executeMcpTool(
     }
 
     case "archive_card": {
+      const compact = parseOptionalBoolean(args.compact, "compact");
       const card = unwrapService(
         await cardsService.archiveCard(args.id, userId),
         `Card with ID ${args.id} not found.`,
         "Insufficient permission: archiving a card requires MEMBER on this project."
       );
-      return { success: true, card };
+      return { success: true, card: await formatWriteCard(card, compact) };
     }
 
     case "unarchive_card": {
+      const compact = parseOptionalBoolean(args.compact, "compact");
       const card = unwrapService(
         await cardsService.unarchiveCard(args.id, userId),
         `Card with ID ${args.id} not found.`,
         "Insufficient permission: unarchiving a card requires MEMBER on this project."
       );
-      return { success: true, card };
+      return { success: true, card: await formatWriteCard(card, compact) };
     }
 
     case "add_comment": {
+      const compact = parseOptionalBoolean(args.compact, "compact");
       if (!args.content || typeof args.content !== "string" || !args.content.trim()) {
         throw new Error("Comment content cannot be empty.");
       }
@@ -1465,7 +1599,7 @@ export async function executeMcpTool(
         `Card with ID ${args.cardId} not found.`,
         "Insufficient permission: adding a comment requires MEMBER on this project."
       );
-      return { success: true, comment };
+      return { success: true, comment: compact ? toCompactComment(comment) : comment };
     }
 
     case "list_comments": {
@@ -1488,12 +1622,13 @@ export async function executeMcpTool(
     }
 
     case "update_comment": {
+      const compact = parseOptionalBoolean(args.compact, "compact");
       const comment = unwrapService(
         await commentsService.updateComment(args.commentId, args.content, userId),
         `Comment with ID ${args.commentId} not found.`,
         "Insufficient permission: updating a comment requires MEMBER on this project."
       );
-      return { success: true, comment };
+      return { success: true, comment: compact ? toCompactComment(comment) : comment };
     }
 
     case "add_card_relation": {
