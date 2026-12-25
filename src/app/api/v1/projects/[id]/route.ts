@@ -31,7 +31,18 @@ export async function PUT(request: NextRequest, { params }: Props) {
   const { id } = await params;
   try {
     const body = await request.json();
-    const res = await updateProject(id, body, session.userId);
+    const res = await updateProject(
+      id,
+      {
+        name: body.name,
+        description: body.description,
+        color: body.color,
+        visibility: body.visibility,
+        status: body.status,
+        statusNote: body.statusNote,
+      },
+      session.userId
+    );
     if (!res.success) {
       return serviceErrorResponse(res);
     }

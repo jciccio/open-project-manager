@@ -7,21 +7,53 @@ import { DEFAULT_PROJECT_COLUMNS } from "@/lib/columnGroups";
 import { triggerWebhooks } from "@/lib/webhooks";
 import { generateProjectKey } from "@/lib/projectKey";
 import { parseInput } from "@/lib/validation/errors";
-import { ProjectNameSchema, ProjectVisibilitySchema } from "@/lib/validation/projects";
+import {
+  ProjectNameSchema,
+  ProjectStatusFilterApiSchema,
+  ProjectStatusNoteSchema,
+  ProjectStatusSchema,
+  ProjectVisibilitySchema,
+  type ProjectStatusApiFilter,
+} from "@/lib/validation/projects";
 import { getProjectAccess } from "@/lib/permissions";
 import { viewableProjectIds } from "@/lib/services/relations";
 import { isHexColor, INVALID_COLOR_ERROR } from "@/lib/colors";
 import type { ServiceErrorKind } from "@/lib/services/result";
 
-export async function getProjects(userId: string, isArchived = false) {
+export interface GetProjectsOptions {
+  isArchived?: boolean;
+  status?: ProjectStatusApiFilter;
+}
+
+export async function getProjects(userId: string, options: boolean | GetProjectsOptions = false) {
   try {
+    const opts: GetProjectsOptions =
+      typeof options === "boolean" ? { isArchived: options } : options;
+
+    let statusWhere: Prisma.ProjectWhereInput;
+    if (opts.status !== undefined) {
+      const parsedStatus = parseInput(ProjectStatusFilterApiSchema, opts.status);
+      if (!parsedStatus.success) {
+        return { success: false, error: parsedStatus.error, kind: "invalid" as ServiceErrorKind };
+      }
+      if (parsedStatus.data === "ALL") {
+        statusWhere = {};
+      } else if (parsedStatus.data === "ARCHIVED") {
+        statusWhere = { isArchived: true };
+      } else {
+        statusWhere = { status: parsedStatus.data, isArchived: false };
+      }
+    } else {
+      statusWhere = { isArchived: opts.isArchived ?? false };
+    }
+
     const projects = await db.project.findMany({
       where: {
         OR: [
           { userId },
           { members: { some: { userId } } },
         ],
-        isArchived,
+        ...statusWhere,
       },
       orderBy: { createdAt: "desc" },
       include: {
@@ -421,7 +453,14 @@ export async function createProject(
 
 export async function updateProject(
   id: string,
-  data: { name?: string; description?: string | null; color?: string; visibility?: string },
+  data: {
+    name?: string;
+    description?: string | null;
+    color?: string;
+    visibility?: string;
+    status?: string;
+    statusNote?: string | null;
+  },
   userId: string
 ) {
   try {
@@ -436,6 +475,15 @@ export async function updateProject(
     if (visibility && !visibility.success) {
       return { success: false, error: visibility.error, kind: "invalid" as ServiceErrorKind };
     }
+    const status = data.status === undefined ? undefined : parseInput(ProjectStatusSchema, data.status);
+    if (status && !status.success) {
+      return { success: false, error: status.error, kind: "invalid" as ServiceErrorKind };
+    }
+    const statusNote =
+      data.statusNote === undefined ? undefined : parseInput(ProjectStatusNoteSchema, data.statusNote);
+    if (statusNote && !statusNote.success) {
+      return { success: false, error: statusNote.error, kind: "invalid" as ServiceErrorKind };
+    }
 
     const access = await getProjectAccess(id, userId, "ADMIN");
     if (!access.hasAccess) {
@@ -446,6 +494,11 @@ export async function updateProject(
       return { success: false, error: "Only the project owner can change project visibility", kind: "forbidden" as ServiceErrorKind };
     }
 
+    const resolvedStatus: { status?: string; isArchived?: boolean } =
+      status !== undefined
+        ? { status: status.data, isArchived: status.data === "ARCHIVED" }
+        : {};
+
     const project = await db.project.update({
       where: { id },
       data: {
@@ -453,6 +506,9 @@ export async function updateProject(
         description: data.description,
         color: data.color,
         visibility: visibility?.data,
+        status: resolvedStatus.status,
+        isArchived: resolvedStatus.isArchived,
+        statusNote: statusNote !== undefined ? statusNote.data : undefined,
       },
     });
 
@@ -475,7 +531,7 @@ export async function archiveProject(id: string, userId: string) {
 
     const project = await db.project.update({
       where: { id },
-      data: { isArchived: true },
+      data: { isArchived: true, status: "ARCHIVED" },
     });
 
     safeRevalidatePath("/");
@@ -497,7 +553,7 @@ export async function unarchiveProject(id: string, userId: string) {
 
     const project = await db.project.update({
       where: { id },
-      data: { isArchived: false },
+      data: { isArchived: false, status: "ACTIVE" },
     });
 
     safeRevalidatePath("/");

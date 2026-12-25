@@ -5,6 +5,7 @@ import { useTranslation } from "./LanguageProvider";
 import {
   PROJECT_ROLE_FILTERS,
   PROJECT_SORTS,
+  PROJECT_STATUS_FILTERS,
   PROJECT_VISIBILITY_FILTERS,
   type ProjectListQuery,
 } from "@/lib/projectListFilter";
@@ -19,6 +20,12 @@ const VISIBILITY_LABELS: Record<ProjectListQuery["visibility"], string> = {
   all: "dashboard.visibilityAll",
   PRIVATE: "dashboard.visibilityPrivate",
   INTERNAL: "dashboard.visibilityInternal",
+};
+
+const STATUS_LABELS: Record<ProjectListQuery["status"], string> = {
+  all: "dashboard.statusAll",
+  ACTIVE: "dashboard.statusActive",
+  MAINTENANCE: "dashboard.statusMaintenance",
 };
 
 const SORT_LABELS: Record<ProjectListQuery["sort"], string> = {
@@ -86,6 +93,21 @@ export default function ProjectListToolbar({ query, onChange }: Props) {
           {PROJECT_VISIBILITY_FILTERS.map((visibility) => (
             <option key={visibility} value={visibility}>
               {t(VISIBILITY_LABELS[visibility])}
+            </option>
+          ))}
+        </select>
+      </label>
+
+      <label className="flex flex-col gap-1">
+        <span className={LABEL_CLASS}>{t("dashboard.statusLabel")}</span>
+        <select
+          value={query.status}
+          onChange={(e) => update({ status: e.target.value as ProjectListQuery["status"] })}
+          className={SELECT_CLASS}
+        >
+          {PROJECT_STATUS_FILTERS.map((status) => (
+            <option key={status} value={status}>
+              {t(STATUS_LABELS[status])}
             </option>
           ))}
         </select>

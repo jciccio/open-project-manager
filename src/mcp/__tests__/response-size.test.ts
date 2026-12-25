@@ -85,7 +85,7 @@ describe("MCP response size reduction (#366)", () => {
 
       expect(compact.projects).toHaveLength(2);
       for (const p of compact.projects) {
-        expect(Object.keys(p).sort()).toEqual(["_count", "id", "isArchived", "key", "name"]);
+        expect(Object.keys(p).sort()).toEqual(["_count", "id", "isArchived", "key", "name", "status"]);
       }
 
       expect(JSON.stringify(compact).length).toBeLessThan(JSON.stringify(full).length / 10);

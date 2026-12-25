@@ -38,7 +38,14 @@ export async function createProject(data: { name: string; description?: string; 
 
 export async function updateProject(
   id: string,
-  data: { name?: string; description?: string | null; color?: string; visibility?: string }
+  data: {
+    name?: string;
+    description?: string | null;
+    color?: string;
+    visibility?: string;
+    status?: string;
+    statusNote?: string | null;
+  }
 ) {
   const session = await getSession();
   if (!session) {

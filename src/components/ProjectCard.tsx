@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FolderKanban, Layers, CreditCard, Trash2, ArrowRight, Archive, ArchiveRestore, Pencil, Globe, Lock, Shield } from "lucide-react";
+import { FolderKanban, Layers, CreditCard, Trash2, ArrowRight, Archive, ArchiveRestore, Pencil, Globe, Lock, Wrench } from "lucide-react";
 import { deleteProject, archiveProject, unarchiveProject } from "@/actions/projects";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
@@ -20,6 +20,8 @@ interface Props {
     description: string | null;
     color: string;
     visibility?: string;
+    status?: string;
+    statusNote?: string | null;
     members?: Array<{ userId: string; role: string }>;
     isArchived?: boolean;
     createdAt: Date;
@@ -147,7 +149,26 @@ export default function ProjectCard({ project, stats, currentUserId, onDeleteSuc
                     {t("projectCard.archivedBadge")}
                   </span>
                 )}
+                {!project.isArchived && project.status === "MAINTENANCE" && (
+                  <span
+                    className="inline-flex items-center gap-0.5 rounded-md bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-700 dark:text-amber-400 border border-amber-500/25"
+                    title={project.statusNote || t("projectCard.maintenanceTooltip")}
+                    data-testid="maintenance-badge"
+                  >
+                    <Wrench className="h-2.5 w-2.5" aria-hidden="true" />
+                    <span>{t("projectCard.maintenanceBadge")}</span>
+                  </span>
+                )}
               </div>
+              {!project.isArchived && project.status === "MAINTENANCE" && project.statusNote && (
+                <p
+                  className="mt-1 text-[11px] font-medium text-amber-700 dark:text-amber-400 line-clamp-1"
+                  title={project.statusNote}
+                  data-testid="maintenance-status-note"
+                >
+                  {project.statusNote}
+                </p>
+              )}
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 {t("projectCard.created")} {hydrated ? formatDate(project.createdAt, locale) : null}
               </p>

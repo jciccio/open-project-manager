@@ -28,7 +28,15 @@ import { parseColumnCreate, parseColumnUpdate } from "@/lib/validation/columns";
 import { CardCreateSchema, CardReorderSchema, CardUpdateSchema } from "@/lib/validation/cards";
 import { CardTypeCreateSchema, CardTypeUpdateSchema } from "@/lib/validation/cardTypes";
 import { parseInput } from "@/lib/validation/errors";
-import { ProjectNameSchema } from "@/lib/validation/projects";
+import {
+  PROJECT_STATUSES,
+  PROJECT_STATUS_FILTERS_API,
+  ProjectNameSchema,
+  ProjectStatusFilterApiSchema,
+  ProjectStatusNoteSchema,
+  ProjectStatusSchema,
+  resolveProjectStatusUpdate,
+} from "@/lib/validation/projects";
 import { INVALID_LINK_URL_ERROR, SafeUrlSchema } from "@/lib/validation/safeUrl";
 import { SavedViewCreateSchema, SavedViewUpdateSchema } from "@/lib/validation/views";
 import * as cardsService from "@/lib/services/cards";
@@ -160,13 +168,18 @@ function emptyToNull(value: unknown) {
 export const MCP_TOOLS = [
   {
     name: "list_projects",
-    description: "List all projects in the workspace, optionally filtering by archived status or key, with options to omit descriptions or return compact summaries.",
+    description: "List all projects in the workspace, optionally filtering by status, archived state, or key, with options to omit descriptions or return compact summaries.",
     inputSchema: {
       type: "object",
       properties: {
         isArchived: {
           type: "boolean",
-          description: "Whether to list archived projects (default: false)",
+          description: "Whether to list archived projects (default: false; ignored when status is provided)",
+        },
+        status: {
+          type: "string",
+          enum: [...PROJECT_STATUS_FILTERS_API],
+          description: "Filter by project status: ACTIVE, MAINTENANCE, ARCHIVED, or ALL",
         },
         key: {
           type: "string",
@@ -178,7 +191,7 @@ export const MCP_TOOLS = [
         },
         compact: {
           type: "boolean",
-          description: "If true, return minimal project summaries ({id, key, name, isArchived, _count}) without descriptions or timestamps",
+          description: "If true, return minimal project summaries ({id, key, name, status, isArchived, _count}) without descriptions or timestamps",
         },
         userId: {
           type: "string",
@@ -227,7 +240,7 @@ export const MCP_TOOLS = [
   },
   {
     name: "update_project",
-    description: "Update project metadata or archive/unarchive status.",
+    description: "Update project metadata, status (ACTIVE, MAINTENANCE, ARCHIVED), status note, or archive/unarchive state.",
     inputSchema: {
       type: "object",
       properties: {
@@ -235,7 +248,16 @@ export const MCP_TOOLS = [
         name: { type: "string", description: "New project name" },
         description: { type: "string", description: "New project description" },
         color: { type: "string", description: "New color hex code" },
-        isArchived: { type: "boolean", description: "Archive or unarchive state" },
+        status: {
+          type: "string",
+          enum: [...PROJECT_STATUSES],
+          description: "Project status: ACTIVE, MAINTENANCE, or ARCHIVED",
+        },
+        statusNote: {
+          type: "string",
+          description: "Optional short status note (max 200 characters; empty string clears it)",
+        },
+        isArchived: { type: "boolean", description: "Archive or unarchive state (synced with status)" },
       },
       required: ["id"],
     },
@@ -1149,15 +1171,30 @@ export async function executeMcpTool(
   const userId = ctx.userId;
   switch (name) {
     case "list_projects": {
-      const isArchived = args.isArchived ?? false;
       const compact = parseOptionalBoolean(args.compact, "compact") ?? false;
       const includeDescription = parseOptionalBoolean(args.includeDescription, "includeDescription");
       const keyFilter =
         typeof args.key === "string" && args.key.trim() ? args.key.trim().toUpperCase() : undefined;
 
+      let statusWhere: Prisma.ProjectWhereInput;
+      if (args.status !== undefined && args.status !== null) {
+        const parsedStatus = parseInput(ProjectStatusFilterApiSchema, args.status);
+        if (!parsedStatus.success) throw new Error(parsedStatus.error);
+        if (parsedStatus.data === "ALL") {
+          statusWhere = {};
+        } else if (parsedStatus.data === "ARCHIVED") {
+          statusWhere = { isArchived: true };
+        } else {
+          statusWhere = { status: parsedStatus.data, isArchived: false };
+        }
+      } else {
+        const isArchived = args.isArchived ?? false;
+        statusWhere = { isArchived };
+      }
+
       const where: Prisma.ProjectWhereInput = {
         OR: accessibleProjectsFilter(userId),
-        isArchived,
+        ...statusWhere,
         ...(keyFilter ? { key: keyFilter } : {}),
       };
 
@@ -1169,6 +1206,7 @@ export async function executeMcpTool(
             id: true,
             key: true,
             name: true,
+            status: true,
             isArchived: true,
             ...(includeDescription === true ? { description: true } : {}),
             _count: { select: { cards: true, columns: true } },
@@ -1189,6 +1227,8 @@ export async function executeMcpTool(
             color: true,
             visibility: true,
             isArchived: true,
+            status: true,
+            statusNote: true,
             createdAt: true,
             updatedAt: true,
             _count: { select: { cards: true, columns: true } },
@@ -1243,7 +1283,30 @@ export async function executeMcpTool(
       if (args.name !== undefined) data.name = parseProjectName(args.name);
       if (args.description !== undefined) data.description = args.description;
       if (args.color !== undefined) data.color = assertHexColor(args.color);
-      if (args.isArchived !== undefined) data.isArchived = args.isArchived;
+
+      let parsedStatusValue;
+      if (args.status !== undefined) {
+        const parsedStatus = parseInput(ProjectStatusSchema, args.status);
+        if (!parsedStatus.success) throw new Error(parsedStatus.error);
+        parsedStatusValue = parsedStatus.data;
+      }
+
+      if (args.status !== undefined || args.isArchived !== undefined) {
+        const resolved = resolveProjectStatusUpdate({
+          status: parsedStatusValue,
+          isArchived: args.isArchived,
+          currentStatus: existingProject.status,
+        });
+        if (!resolved.ok) throw new Error(resolved.error);
+        if (resolved.status !== undefined) data.status = resolved.status;
+        if (resolved.isArchived !== undefined) data.isArchived = resolved.isArchived;
+      }
+
+      if (args.statusNote !== undefined) {
+        const parsedNote = parseInput(ProjectStatusNoteSchema, args.statusNote);
+        if (!parsedNote.success) throw new Error(parsedNote.error);
+        data.statusNote = parsedNote.data;
+      }
 
       const project = await db.project.update({
         where: { id: args.id },
