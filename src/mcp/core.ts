@@ -21,7 +21,8 @@ import { DEFAULT_CARD_TYPES } from "@/lib/cardTypeDefaults";
 import { cardPage, cardPageQuery, decodeCardCursor, fetchCardsByPriority } from "@/lib/cardPagination";
 import { generateProjectKey } from "@/lib/projectKey";
 import { createScopedLabel } from "@/lib/scopedLabels";
-import { verifyProjectAccess } from "@/lib/permissions";
+import { accessDenial, verifyProjectAccess, type ProjectRole } from "@/lib/permissions";
+import type { ServiceErrorKind } from "@/lib/services/result";
 import { DEFAULT_PROJECT_COLUMNS, parseColumnGroupFilter } from "@/lib/columnGroups";
 import { parseColumnCreate, parseColumnUpdate } from "@/lib/validation/columns";
 import { CardCreateSchema, CardReorderSchema, CardUpdateSchema } from "@/lib/validation/cards";
@@ -76,14 +77,42 @@ const SERVICE_NO_ACCESS_ERRORS = new Set([
   "Unauthorized or card not found",
   "Unauthorized or relation not found",
   "Card not found or access denied",
+  "Attachment not found or access denied",
+  "Target project not found",
   "Card not found",
   "Access denied",
 ]);
 
-// A tool reports "no access" and "does not exist" the same way, so a caller can't
-// learn that a record exists.
-function unwrapService<T>(res: { success: boolean; data?: T; error?: string }, notFoundMessage: string): T {
+async function requireProjectRole(
+  projectId: string,
+  userId: string,
+  requiredRole: ProjectRole,
+  action: string,
+  notFoundMessage: string
+): Promise<void> {
+  const denied = await accessDenial(projectId, userId, requiredRole);
+  if (denied === "not_found") throw new Error(notFoundMessage);
+  if (denied === "forbidden") {
+    throw new Error(`Insufficient permission: ${action} requires ${requiredRole} on this project.`);
+  }
+}
+
+// A tool reports "no access" and "does not exist" the same way so a caller can't
+// learn that a record exists, while a caller who already has read access gets
+// an explicit permission error when their role is below the required level.
+function unwrapService<T>(
+  res: { success: boolean; data?: T; error?: string; kind?: ServiceErrorKind },
+  notFoundMessage: string,
+  forbiddenMessage?: string
+): T {
   if (res.success) return res.data as T;
+  if (res.kind === "forbidden") {
+    throw new Error(
+      res.error && !SERVICE_NO_ACCESS_ERRORS.has(res.error)
+        ? res.error
+        : (forbiddenMessage ?? "Insufficient permission for this action on this project.")
+    );
+  }
   throw new Error(!res.error || SERVICE_NO_ACCESS_ERRORS.has(res.error) ? notFoundMessage : res.error);
 }
 
@@ -1066,7 +1095,8 @@ export async function executeMcpTool(
 
     case "update_project": {
       const existingProject = await db.project.findUnique({ where: { id: args.id } });
-      if (!existingProject || !(await verifyProjectAccess(existingProject.id, userId, "ADMIN"))) throw new Error(`Project with ID ${args.id} not found.`);
+      if (!existingProject) throw new Error(`Project with ID ${args.id} not found.`);
+      await requireProjectRole(existingProject.id, userId, "ADMIN", "updating a project", `Project with ID ${args.id} not found.`);
 
       const data: any = {};
       if (args.name !== undefined) data.name = parseProjectName(args.name);
@@ -1083,7 +1113,8 @@ export async function executeMcpTool(
 
     case "delete_project": {
       const existingProject = await db.project.findUnique({ where: { id: args.id } });
-      if (!existingProject || !(await verifyProjectAccess(existingProject.id, userId, "OWNER"))) throw new Error(`Project with ID ${args.id} not found.`);
+      if (!existingProject) throw new Error(`Project with ID ${args.id} not found.`);
+      await requireProjectRole(existingProject.id, userId, "OWNER", "deleting a project", `Project with ID ${args.id} not found.`);
       await deleteRowsAndAttachmentFiles({ card: { projectId: args.id } }, () => db.project.delete({ where: { id: args.id } }));
       return { success: true, deletedId: args.id };
     }
@@ -1101,7 +1132,8 @@ export async function executeMcpTool(
 
     case "create_column": {
       const project = await db.project.findUnique({ where: { id: args.projectId } });
-      if (!project || !(await verifyProjectAccess(project.id, userId, "ADMIN"))) throw new Error(`Project with ID ${args.projectId} not found.`);
+      if (!project) throw new Error(`Project with ID ${args.projectId} not found.`);
+      await requireProjectRole(project.id, userId, "ADMIN", "creating a column", `Project with ID ${args.projectId} not found.`);
       const parsed = parseColumnCreate({
         name: args.name,
         isDone: args.isDone,
@@ -1134,7 +1166,8 @@ export async function executeMcpTool(
 
     case "update_column": {
       const existingColumn = await db.column.findUnique({ where: { id: args.id } });
-      if (!existingColumn || !(await verifyProjectAccess(existingColumn.projectId, userId, "ADMIN"))) throw new Error(`Column with ID ${args.id} not found.`);
+      if (!existingColumn) throw new Error(`Column with ID ${args.id} not found.`);
+      await requireProjectRole(existingColumn.projectId, userId, "ADMIN", "updating a column", `Column with ID ${args.id} not found.`);
       const parsed = parseColumnUpdate(
         {
           name: args.name,
@@ -1182,7 +1215,8 @@ export async function executeMcpTool(
 
     case "delete_column": {
       const existingColumn = await db.column.findUnique({ where: { id: args.id } });
-      if (!existingColumn || !(await verifyProjectAccess(existingColumn.projectId, userId, "ADMIN"))) throw new Error(`Column with ID ${args.id} not found.`);
+      if (!existingColumn) throw new Error(`Column with ID ${args.id} not found.`);
+      await requireProjectRole(existingColumn.projectId, userId, "ADMIN", "deleting a column", `Column with ID ${args.id} not found.`);
       const lastColumn = await lastColumnError(existingColumn.projectId);
       if (lastColumn) throw new Error(lastColumn);
       await deleteRowsAndAttachmentFiles({ card: { columnId: args.id } }, () => db.column.delete({ where: { id: args.id } }));
@@ -1344,7 +1378,8 @@ export async function executeMcpTool(
       const input = parseToolInput(CardCreateSchema, args);
       const card = unwrapService(
         await cardsService.createCard(input, userId),
-        `Project with ID ${input.projectId} not found.`
+        `Project with ID ${input.projectId} not found.`,
+        "Insufficient permission: creating a card requires MEMBER on this project."
       );
       return { success: true, card: narrowMcpCard(card) };
     }
@@ -1353,7 +1388,8 @@ export async function executeMcpTool(
       const input = parseToolInput(CardUpdateSchema, args);
       const card = unwrapService(
         await cardsService.updateCard(args.id, input, userId),
-        `Card with ID ${args.id} not found.`
+        `Card with ID ${args.id} not found.`,
+        "Insufficient permission: updating a card requires MEMBER on this project."
       );
       return { success: true, card: narrowMcpCard(card) };
     }
@@ -1362,41 +1398,60 @@ export async function executeMcpTool(
       const newOrder = typeof args.newOrder === "number" ? args.newOrder : 0;
       const card = unwrapService(
         await cardsService.moveCard(args.id, args.targetColumnId, newOrder, userId),
-        `Card with ID ${args.id} not found.`
+        `Card with ID ${args.id} not found.`,
+        "Insufficient permission: moving a card requires MEMBER on this project."
       );
       return { success: true, card };
     }
 
     case "move_card_to_project": {
+      const res = await cardTransferService.moveCardToProject(args.id, args.targetProjectId, userId, {
+        columnId: typeof args.targetColumnId === "string" ? args.targetColumnId : undefined,
+      });
+      if (!res.success && res.kind === "not_found" && res.error === "Target project not found") {
+        throw new Error(`Project with ID ${args.targetProjectId} not found.`);
+      }
       const result = unwrapService(
-        await cardTransferService.moveCardToProject(args.id, args.targetProjectId, userId, {
-          columnId: typeof args.targetColumnId === "string" ? args.targetColumnId : undefined,
-        }),
-        `Card with ID ${args.id} not found.`
+        res,
+        `Card with ID ${args.id} not found.`,
+        "Insufficient permission: moving a card to another project requires MEMBER on this project."
       );
       return { success: true, card: result.card, moved: result.moved };
     }
 
     case "reorder_cards": {
       const { items } = parseToolInput(CardReorderSchema, args);
-      unwrapService(await cardsService.reorderCards(items, userId), "One or more cards were not found.");
+      unwrapService(
+        await cardsService.reorderCards(items, userId),
+        "One or more cards were not found.",
+        "Insufficient permission: reordering cards requires MEMBER on this project."
+      );
       return { success: true, count: items.length };
     }
 
     case "delete_card": {
       const existingCard = await db.card.findUnique({ where: { id: args.id } });
-      if (!existingCard || !(await verifyProjectAccess(existingCard.projectId, userId, "MEMBER"))) throw new Error(`Card with ID ${args.id} not found.`);
+      if (!existingCard) throw new Error(`Card with ID ${args.id} not found.`);
+      await requireProjectRole(existingCard.projectId, userId, "MEMBER", "deleting a card", `Card with ID ${args.id} not found.`);
       await deleteRowsAndAttachmentFiles({ cardId: args.id }, () => db.card.delete({ where: { id: args.id } }));
       return { success: true, deletedId: args.id };
     }
 
     case "archive_card": {
-      const card = unwrapService(await cardsService.archiveCard(args.id, userId), `Card with ID ${args.id} not found.`);
+      const card = unwrapService(
+        await cardsService.archiveCard(args.id, userId),
+        `Card with ID ${args.id} not found.`,
+        "Insufficient permission: archiving a card requires MEMBER on this project."
+      );
       return { success: true, card };
     }
 
     case "unarchive_card": {
-      const card = unwrapService(await cardsService.unarchiveCard(args.id, userId), `Card with ID ${args.id} not found.`);
+      const card = unwrapService(
+        await cardsService.unarchiveCard(args.id, userId),
+        `Card with ID ${args.id} not found.`,
+        "Insufficient permission: unarchiving a card requires MEMBER on this project."
+      );
       return { success: true, card };
     }
 
@@ -1405,11 +1460,12 @@ export async function executeMcpTool(
         throw new Error("Comment content cannot be empty.");
       }
       const { addComment } = await import("@/lib/services/comments");
-      const res = await addComment(args.cardId, args.content, userId);
-      if (!res.success) {
-        throw new Error(res.error || `Card with ID ${args.cardId} not found.`);
-      }
-      return { success: true, comment: res.data };
+      const comment = unwrapService(
+        await addComment(args.cardId, args.content, userId),
+        `Card with ID ${args.cardId} not found.`,
+        "Insufficient permission: adding a comment requires MEMBER on this project."
+      );
+      return { success: true, comment };
     }
 
     case "list_comments": {
@@ -1434,14 +1490,16 @@ export async function executeMcpTool(
     case "update_comment": {
       const comment = unwrapService(
         await commentsService.updateComment(args.commentId, args.content, userId),
-        `Comment with ID ${args.commentId} not found.`
+        `Comment with ID ${args.commentId} not found.`,
+        "Insufficient permission: updating a comment requires MEMBER on this project."
       );
       return { success: true, comment };
     }
 
     case "add_card_relation": {
       const sourceCard = await db.card.findUnique({ where: { id: args.sourceCardId } });
-      if (!sourceCard || !(await verifyProjectAccess(sourceCard.projectId, userId, "MEMBER"))) throw new Error(`Card with ID ${args.sourceCardId} not found.`);
+      if (!sourceCard) throw new Error(`Card with ID ${args.sourceCardId} not found.`);
+      await requireProjectRole(sourceCard.projectId, userId, "MEMBER", "adding a card relation", `Card with ID ${args.sourceCardId} not found.`);
       const targetCard = await db.card.findUnique({ where: { id: args.targetCardId } });
       if (!targetCard || !(await verifyProjectAccess(targetCard.projectId, userId, "VIEWER"))) throw new Error(`Card with ID ${args.targetCardId} not found.`);
 
@@ -1454,7 +1512,8 @@ export async function executeMcpTool(
     case "remove_card_relation": {
       unwrapService(
         await relationsService.removeCardRelation(args.relationId, userId),
-        `Card relation with ID ${args.relationId} not found.`
+        `Card relation with ID ${args.relationId} not found.`,
+        "Insufficient permission: removing a card relation requires MEMBER on this project."
       );
       return { success: true, deletedId: args.relationId };
     }
@@ -1483,8 +1542,8 @@ export async function executeMcpTool(
     }
 
     case "create_label": {
-      if (args.projectId && !(await verifyProjectAccess(args.projectId, userId, "MEMBER"))) {
-        throw new Error(`Project with ID ${args.projectId} not found.`);
+      if (args.projectId) {
+        await requireProjectRole(args.projectId, userId, "MEMBER", "creating a project label", `Project with ID ${args.projectId} not found.`);
       }
       const { parseLabelDetails } = await import("@/lib/validation/labels");
       const details = parseLabelDetails({ color: args.color || undefined, description: args.description });
@@ -1507,6 +1566,9 @@ export async function executeMcpTool(
         userId
       );
       if (!res.success) {
+        if (res.kind === "forbidden") {
+          throw new Error("Insufficient permission: updating a project label requires ADMIN on this project.");
+        }
         throw new Error(res.error || "Failed to update label");
       }
       return { success: true, label: res.data };
@@ -1525,7 +1587,8 @@ export async function executeMcpTool(
     case "create_card_type": {
       const input = parseToolInput(CardTypeCreateSchema, args, ["projectId"]);
       const typesProject = await db.project.findUnique({ where: { id: args.projectId } });
-      if (!typesProject || !(await verifyProjectAccess(typesProject.id, userId, "ADMIN"))) throw new Error(`Project with ID ${args.projectId} not found.`);
+      if (!typesProject) throw new Error(`Project with ID ${args.projectId} not found.`);
+      await requireProjectRole(typesProject.id, userId, "ADMIN", "creating a card type", `Project with ID ${args.projectId} not found.`);
       const cardType = await db.cardType.create({
         data: {
           projectId: args.projectId,
@@ -1540,7 +1603,8 @@ export async function executeMcpTool(
     case "update_card_type": {
       const input = parseToolInput(CardTypeUpdateSchema, args);
       const existingType = await db.cardType.findUnique({ where: { id: args.id } });
-      if (!existingType || !(await verifyProjectAccess(existingType.projectId, userId, "ADMIN"))) throw new Error(`Card type with ID ${args.id} not found.`);
+      if (!existingType) throw new Error(`Card type with ID ${args.id} not found.`);
+      await requireProjectRole(existingType.projectId, userId, "ADMIN", "updating a card type", `Card type with ID ${args.id} not found.`);
 
       const cardType = await db.cardType.update({
         where: { id: args.id },
@@ -1551,7 +1615,8 @@ export async function executeMcpTool(
 
     case "delete_card_type": {
       const existingType = await db.cardType.findUnique({ where: { id: args.id } });
-      if (!existingType || !(await verifyProjectAccess(existingType.projectId, userId, "ADMIN"))) throw new Error(`Card type with ID ${args.id} not found.`);
+      if (!existingType) throw new Error(`Card type with ID ${args.id} not found.`);
+      await requireProjectRole(existingType.projectId, userId, "ADMIN", "deleting a card type", `Card type with ID ${args.id} not found.`);
       await db.cardType.delete({ where: { id: args.id } });
       return { success: true };
     }
@@ -1559,20 +1624,21 @@ export async function executeMcpTool(
     case "add_attachment": {
       const buffer = Buffer.from(args.contentBase64, "base64");
       const { uploadAttachment } = await import("@/lib/services/attachments");
-      const res = await uploadAttachment(
-        {
-          cardId: args.cardId,
-          filename: args.filename,
-          contentBuffer: buffer,
-          mimeType: args.mimeType,
-          uploadedBy: userId,
-        },
-        userId
+      const attachment = unwrapService(
+        await uploadAttachment(
+          {
+            cardId: args.cardId,
+            filename: args.filename,
+            contentBuffer: buffer,
+            mimeType: args.mimeType,
+            uploadedBy: userId,
+          },
+          userId
+        ),
+        `Card with ID ${args.cardId} not found.`,
+        "Insufficient permission: adding an attachment requires MEMBER on this project."
       );
-      if (!res.success) {
-        throw new Error(res.error || "Failed to upload attachment");
-      }
-      return { success: true, attachment: res.data };
+      return { success: true, attachment };
     }
 
     case "list_attachments": {
@@ -1587,16 +1653,18 @@ export async function executeMcpTool(
 
     case "delete_attachment": {
       const { deleteAttachment } = await import("@/lib/services/attachments");
-      const res = await deleteAttachment(args.id, userId);
-      if (!res.success) {
-        throw new Error(res.error || "Failed to delete attachment");
-      }
+      unwrapService(
+        await deleteAttachment(args.id, userId),
+        `Attachment with ID ${args.id} not found.`,
+        "Insufficient permission: deleting an attachment requires MEMBER on this project."
+      );
       return { success: true, deletedId: args.id };
     }
 
     case "add_card_link": {
       const linkCard = await db.card.findUnique({ where: { id: args.cardId } });
-      if (!linkCard || !(await verifyProjectAccess(linkCard.projectId, userId, "MEMBER"))) throw new Error(`Card with ID ${args.cardId} not found.`);
+      if (!linkCard) throw new Error(`Card with ID ${args.cardId} not found.`);
+      await requireProjectRole(linkCard.projectId, userId, "MEMBER", "adding a card link", `Card with ID ${args.cardId} not found.`);
       const parsedUrl = SafeUrlSchema.safeParse(args.url);
       if (!parsedUrl.success) throw new Error(INVALID_LINK_URL_ERROR);
       const link = await db.cardLink.create({
@@ -1614,7 +1682,8 @@ export async function executeMcpTool(
         where: { id: args.linkId },
         include: { card: { select: { projectId: true } } },
       });
-      if (!existingLink || !(await verifyProjectAccess(existingLink.card.projectId, userId, "MEMBER"))) throw new Error(`Card link with ID ${args.linkId} not found.`);
+      if (!existingLink) throw new Error(`Card link with ID ${args.linkId} not found.`);
+      await requireProjectRole(existingLink.card.projectId, userId, "MEMBER", "removing a card link", `Card link with ID ${args.linkId} not found.`);
       await db.cardLink.delete({ where: { id: args.linkId } });
       return { success: true, deletedId: args.linkId };
     }
@@ -1631,7 +1700,8 @@ export async function executeMcpTool(
 
     case "create_saved_view": {
       const viewsProject = await db.project.findUnique({ where: { id: args.projectId } });
-      if (!viewsProject || !(await verifyProjectAccess(viewsProject.id, userId, "MEMBER"))) throw new Error(`Project with ID ${args.projectId} not found.`);
+      if (!viewsProject) throw new Error(`Project with ID ${args.projectId} not found.`);
+      await requireProjectRole(viewsProject.id, userId, "MEMBER", "creating a saved view", `Project with ID ${args.projectId} not found.`);
 
       const input = parseToolInput(SavedViewCreateSchema, { ...args, filterJson: filterJsonArg(args.filterJson) });
 
@@ -1660,7 +1730,8 @@ export async function executeMcpTool(
 
     case "update_saved_view": {
       const existing = await db.savedView.findUnique({ where: { id: args.id } });
-      if (!existing || !(await verifyProjectAccess(existing.projectId, userId, "MEMBER"))) throw new Error(`Saved view with ID ${args.id} not found.`);
+      if (!existing) throw new Error(`Saved view with ID ${args.id} not found.`);
+      await requireProjectRole(existing.projectId, userId, "MEMBER", "updating a saved view", `Saved view with ID ${args.id} not found.`);
 
       const data = parseToolInput(SavedViewUpdateSchema, { ...args, filterJson: filterJsonArg(args.filterJson) });
 
@@ -1688,7 +1759,8 @@ export async function executeMcpTool(
 
     case "delete_saved_view": {
       const existing = await db.savedView.findUnique({ where: { id: args.id } });
-      if (!existing || !(await verifyProjectAccess(existing.projectId, userId, "MEMBER"))) throw new Error(`Saved view with ID ${args.id} not found.`);
+      if (!existing) throw new Error(`Saved view with ID ${args.id} not found.`);
+      await requireProjectRole(existing.projectId, userId, "MEMBER", "deleting a saved view", `Saved view with ID ${args.id} not found.`);
       await db.savedView.delete({ where: { id: args.id } });
       return { success: true, deletedId: args.id };
     }
