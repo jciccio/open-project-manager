@@ -1,11 +1,13 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { FolderKanban, CreditCard, Sparkles, CircleDashed, CheckCircle2, AlarmClock, SearchX } from "lucide-react";
+import { FolderKanban, CreditCard, Sparkles, CircleDashed, CheckCircle2, AlarmClock, SearchX, GripVertical } from "lucide-react";
 import ProjectCard from "@/components/ProjectCard";
 import ProjectListToolbar from "./ProjectListToolbar";
+import ErrorBanner from "./ErrorBanner";
 import { useTranslation } from "./LanguageProvider";
+import { reorderProjects } from "@/actions/projects";
 import type { ProjectStats } from "@/lib/services/projectStats";
 import {
   DEFAULT_PROJECT_LIST_QUERY,
@@ -55,19 +57,77 @@ function useUrlBackedProjectListQuery() {
   return [query, changeQuery] as const;
 }
 
+function canAdminDashboardProject(project: any, currentUserId: string | undefined): boolean {
+  const member = project.members?.find((m: { userId: string; role: string }) => m.userId === currentUserId);
+  const role = member?.role || (currentUserId && project.userId === currentUserId ? "OWNER" : null);
+  return !role || role === "OWNER" || role === "ADMIN";
+}
+
 export default function DashboardClient({ user, projects, stats }: Props) {
   const { t, locale } = useTranslation();
   const currentUserId = user?.userId || user?.id;
   const [query, changeQuery] = useUrlBackedProjectListQuery();
+  const [projectList, setProjectList] = useState(projects);
+  const [prevProjects, setPrevProjects] = useState(projects);
+  const [draggedId, setDraggedId] = useState<string | null>(null);
+  const draggedIdRef = useRef<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
+  const [reorderError, setReorderError] = useState("");
+
+  if (projects !== prevProjects) {
+    setPrevProjects(projects);
+    setProjectList(projects);
+  }
+
   const filtered = isProjectListFiltered(query);
   const visibleProjects = useMemo(
-    () => sortProjects(filterProjects(projects, query, currentUserId), query.sort, stats, locale),
-    [projects, query, currentUserId, stats, locale]
+    () => sortProjects(filterProjects(projectList, query, currentUserId), query.sort, stats, locale),
+    [projectList, query, currentUserId, stats, locale]
   );
 
-  const totalCards = projects.reduce((acc, p) => acc + (stats?.[p.id]?.total ?? p._count?.cards ?? 0), 0);
+  const manualSortActive = query.sort === "manual";
+  const reorderEnabled = manualSortActive && !filtered && visibleProjects.length > 1;
+
+  async function commitReorder(nextOrdered: any[]) {
+    const updates = nextOrdered
+      .map((project, index) => ({ project, rank: index + 1 }))
+      .filter(({ project }) => canAdminDashboardProject(project, currentUserId))
+      .map(({ project, rank }) => ({ id: project.id, rank }));
+
+    if (updates.length === 0) return;
+
+    const previous = projectList;
+    const rankById = new Map(updates.map((u) => [u.id, u.rank]));
+    setReorderError("");
+    setProjectList((current) =>
+      current.map((project) =>
+        rankById.has(project.id) ? { ...project, rank: rankById.get(project.id) } : project
+      )
+    );
+
+    try {
+      const res = await reorderProjects(updates);
+      if (!res.success) {
+        setProjectList(previous);
+        setReorderError(res.error || t("dashboard.reorderFailed"));
+      }
+    } catch {
+      setProjectList(previous);
+      setReorderError(t("dashboard.reorderFailed"));
+    }
+  }
+
+  function moveProject(fromIndex: number, toIndex: number) {
+    if (fromIndex === toIndex || fromIndex < 0 || toIndex < 0 || toIndex >= visibleProjects.length) return;
+    const next = [...visibleProjects];
+    const [moved] = next.splice(fromIndex, 1);
+    next.splice(toIndex, 0, moved);
+    void commitReorder(next);
+  }
+
+  const totalCards = projectList.reduce((acc, p) => acc + (stats?.[p.id]?.total ?? p._count?.cards ?? 0), 0);
   const workspaceTotals = stats
-    ? projects.reduce(
+    ? projectList.reduce(
         (acc, p) => ({
           open: acc.open + (stats[p.id]?.open ?? 0),
           done: acc.done + (stats[p.id]?.done ?? 0),
@@ -187,21 +247,78 @@ export default function DashboardClient({ user, projects, stats }: Props) {
         </h2>
       </div>
 
-      {projects.length > 0 && <ProjectListToolbar query={query} onChange={changeQuery} />}
+      {projectList.length > 0 && <ProjectListToolbar query={query} onChange={changeQuery} />}
+
+      {manualSortActive && projectList.length > 1 && (
+        <div
+          className="mb-4 flex items-center gap-2 rounded-xl border border-indigo-200 dark:border-indigo-500/25 bg-indigo-50/70 dark:bg-indigo-950/30 px-3.5 py-2 text-xs text-indigo-700 dark:text-indigo-300"
+          data-testid="manual-order-hint"
+        >
+          <GripVertical className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{filtered ? t("dashboard.manualOrderFilteredHint") : t("dashboard.manualOrderHint")}</span>
+        </div>
+      )}
+
+      {reorderError && (
+        <div className="mb-4">
+          <ErrorBanner message={reorderError} />
+        </div>
+      )}
 
       {/* Projects Grid */}
       {visibleProjects.length > 0 ? (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-          {visibleProjects.map((project) => (
-            <ProjectCard
-              key={project.id}
-              project={project as any}
-              stats={stats?.[project.id]}
-              currentUserId={currentUserId}
-            />
-          ))}
+          {visibleProjects.map((project, index) => {
+            const canReorder = reorderEnabled && canAdminDashboardProject(project, currentUserId);
+            return (
+              <ProjectCard
+                key={project.id}
+                project={project as any}
+                stats={stats?.[project.id]}
+                currentUserId={currentUserId}
+                manualSortActive={manualSortActive}
+                canReorder={canReorder}
+                isDragging={draggedId === project.id}
+                isDragOver={dragOverId === project.id && draggedId !== project.id}
+                canMoveEarlier={canReorder && index > 0}
+                canMoveLater={canReorder && index < visibleProjects.length - 1}
+                onDragStart={() => {
+                  if (!canReorder) return;
+                  draggedIdRef.current = project.id;
+                  setDraggedId(project.id);
+                }}
+                onDragOver={(e) => {
+                  const activeDragId = draggedIdRef.current;
+                  if (!canReorder || !activeDragId) return;
+                  e.preventDefault();
+                  if (dragOverId !== project.id) setDragOverId(project.id);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  const activeDragId = draggedIdRef.current;
+                  draggedIdRef.current = null;
+                  setDraggedId(null);
+                  setDragOverId(null);
+                  if (!canReorder || !activeDragId || activeDragId === project.id) {
+                    return;
+                  }
+                  const fromIndex = visibleProjects.findIndex((p) => p.id === activeDragId);
+                  if (fromIndex >= 0) {
+                    moveProject(fromIndex, index);
+                  }
+                }}
+                onDragEnd={() => {
+                  draggedIdRef.current = null;
+                  setDraggedId(null);
+                  setDragOverId(null);
+                }}
+                onMoveEarlier={() => moveProject(index, index - 1)}
+                onMoveLater={() => moveProject(index, index + 1)}
+              />
+            );
+          })}
         </div>
-      ) : projects.length > 0 ? (
+      ) : projectList.length > 0 ? (
         <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-slate-300 dark:border-slate-800 bg-white/50 dark:bg-slate-900/30 py-16 text-center">
           <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 border border-indigo-500/20 mb-4">
             <SearchX className="h-6 w-6" />

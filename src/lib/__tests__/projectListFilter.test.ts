@@ -158,6 +158,21 @@ describe("sortProjects", () => {
     expect(sorted("completion")).toEqual(["c", "a", "d", "b"]);
   });
 
+  it("orders by manual rank ascending first, then unranked projects newest first", () => {
+    const ranked = [
+      project("unranked-old", { name: "Old", createdAt: new Date("2026-01-01"), rank: null }),
+      project("rank-2", { name: "Second", createdAt: new Date("2026-02-01"), rank: 2 }),
+      project("unranked-new", { name: "New", createdAt: new Date("2026-04-01"), rank: null }),
+      project("rank-1", { name: "First", createdAt: new Date("2026-03-01"), rank: 1 }),
+    ];
+    expect(ids(sortProjects(ranked, "manual", projectStats, "en"))).toEqual([
+      "rank-1",
+      "rank-2",
+      "unranked-new",
+      "unranked-old",
+    ]);
+  });
+
   it("does not mutate the input", () => {
     const before = ids(projects);
     sortProjects(projects, "nameAsc", projectStats, "en");

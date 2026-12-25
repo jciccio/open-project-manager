@@ -4,6 +4,7 @@ export const PROJECT_ROLE_FILTERS = ["all", "owned", "shared"] as const;
 export const PROJECT_VISIBILITY_FILTERS = ["all", "PRIVATE", "INTERNAL"] as const;
 export const PROJECT_STATUS_FILTERS = ["all", "ACTIVE", "MAINTENANCE"] as const;
 export const PROJECT_SORTS = [
+  "manual",
   "newest",
   "oldest",
   "nameAsc",
@@ -43,6 +44,7 @@ export interface ListableProject {
   visibility?: string;
   status?: string;
   statusNote?: string | null;
+  rank?: number | null;
   members?: Array<{ userId: string; role: string }>;
   createdAt: Date | string;
 }
@@ -131,6 +133,14 @@ export function sortProjects<P extends ListableProject>(
   const descendingBy = (value: (p: P) => number) => (a: P, b: P) => value(b) - value(a) || byName(a, b);
 
   const comparators: Record<ProjectSort, (a: P, b: P) => number> = {
+    manual: (a, b) => {
+      const aRanked = a.rank !== null && a.rank !== undefined;
+      const bRanked = b.rank !== null && b.rank !== undefined;
+      if (aRanked && bRanked) return a.rank! - b.rank! || descendingBy(created)(a, b);
+      if (aRanked) return -1;
+      if (bRanked) return 1;
+      return descendingBy(created)(a, b);
+    },
     newest: descendingBy(created),
     oldest: (a, b) => created(a) - created(b) || byName(a, b),
     nameAsc: byName,

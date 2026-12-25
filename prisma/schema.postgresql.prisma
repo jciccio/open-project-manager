@@ -54,6 +54,7 @@ model Project {
   isArchived  Boolean  @default(false)
   status      String   @default("ACTIVE") // ACTIVE | MAINTENANCE | ARCHIVED
   statusNote  String?
+  rank        Int?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 

@@ -40,6 +40,7 @@ export async function PUT(request: NextRequest, { params }: Props) {
         visibility: body.visibility,
         status: body.status,
         statusNote: body.statusNote,
+        rank: body.rank,
       },
       session.userId
     );

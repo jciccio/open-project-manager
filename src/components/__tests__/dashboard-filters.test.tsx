@@ -5,11 +5,14 @@ import { LanguageProvider } from "../LanguageProvider";
 import { ThemeProvider } from "../ThemeProvider";
 import type { ProjectStats } from "@/lib/services/projectStats";
 
+const mockReorderProjects = vi.fn(async () => ({ success: true as const, data: { count: 2 } }));
+
 vi.mock("@/actions/projects", () => ({
   deleteProject: vi.fn(async () => ({ success: true })),
   archiveProject: vi.fn(async () => ({ success: true })),
   unarchiveProject: vi.fn(async () => ({ success: true })),
   updateProject: vi.fn(async () => ({ success: true })),
+  reorderProjects: (...args: unknown[]) => mockReorderProjects(...(args as [])),
 }));
 
 const urlStore = vi.hoisted(() => {
@@ -215,5 +218,42 @@ describe("dashboard project filters and sorting", () => {
     );
     expect(screen.getByText("No active projects")).toBeInTheDocument();
     expect(screen.queryByLabelText("Sort by")).not.toBeInTheDocument();
+  });
+
+  it("supports Manual sort and drag-to-reorder persisting via reorderProjects", async () => {
+    mockReorderProjects.mockClear();
+    const rankedProjects = [
+      buildProject("web", "Website", { createdAt: new Date("2026-03-01T00:00:00Z"), rank: 2 }),
+      buildProject("api", "API Platform", { createdAt: new Date("2026-01-01T00:00:00Z"), rank: 1 }),
+      buildProject("docs", "Docs", { createdAt: new Date("2026-04-01T00:00:00Z"), rank: null }),
+    ];
+    window.history.replaceState(null, "", "/?sort=manual");
+    render(
+      <ThemeProvider>
+        <LanguageProvider>
+          <DashboardClient user={{ userId: ME, name: "Me" }} projects={rankedProjects} stats={projectStats} />
+        </LanguageProvider>
+      </ThemeProvider>
+    );
+
+    expect(projectNames()).toEqual(["API Platform", "Website", "Docs"]);
+    expect(screen.getByTestId("manual-order-hint")).toBeInTheDocument();
+
+    const docsCard = screen.getByTestId("project-card-docs");
+    const apiCard = screen.getByTestId("project-card-api");
+    expect(docsCard).toHaveAttribute("draggable", "true");
+
+    await act(async () => {
+      fireEvent.dragStart(docsCard);
+      fireEvent.dragOver(apiCard);
+      fireEvent.drop(apiCard);
+    });
+
+    expect(projectNames()).toEqual(["Docs", "API Platform", "Website"]);
+    expect(mockReorderProjects).toHaveBeenCalledWith([
+      { id: "docs", rank: 1 },
+      { id: "api", rank: 2 },
+      { id: "web", rank: 3 },
+    ]);
   });
 });

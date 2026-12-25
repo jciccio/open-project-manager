@@ -45,6 +45,7 @@ export async function updateProject(
     visibility?: string;
     status?: string;
     statusNote?: string | null;
+    rank?: number | null;
   }
 ) {
   const session = await getSession();
@@ -76,4 +77,12 @@ export async function deleteProject(id: string) {
     return { success: false as const, error: "Unauthorized", kind: "unauthenticated" as ServiceErrorKind };
   }
   return projectsService.deleteProject(id, session.userId);
+}
+
+export async function reorderProjects(items: projectsService.ProjectReorderItem[]) {
+  const session = await getSession();
+  if (!session) {
+    return { success: false as const, error: "Unauthorized", kind: "unauthenticated" as ServiceErrorKind };
+  }
+  return projectsService.reorderProjects(items, session.userId);
 }
