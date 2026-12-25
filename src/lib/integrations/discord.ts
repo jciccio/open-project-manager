@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import { db } from "@/lib/db";
-import { createCard, moveCard } from "@/lib/services/cards";
+import { createCard, getCardByProjectAndParam, moveCard } from "@/lib/services/cards";
 import { verifyProjectAccess } from "@/lib/permissions";
 import { isClosedColumn } from "@/lib/columnGroups";
 
@@ -32,6 +32,11 @@ export interface DiscordInteraction {
   data?: {
     id?: string;
     name: string;
+    type?: number; // 1 = CHAT_INPUT, 2 = USER, 3 = MESSAGE
+    target_id?: string;
+    resolved?: {
+      messages?: Record<string, { id?: string; content?: string }>;
+    };
     options?: Array<{
       name: string;
       type: number;
@@ -49,6 +54,7 @@ export interface DiscordInteraction {
 
 export const DISCORD_MAX_CONTENT_LENGTH = 2000;
 export const DISCORD_MAX_EMBED_FIELD_VALUE = 1024;
+export const DISCORD_MAX_UNFURL_EMBEDS = 5;
 export const DISCORD_LINK_CODE_PREFIX = "opm_dl_";
 export const DISCORD_LINK_CODE_TTL_MS = 10 * 60 * 1000;
 const DISCORD_LIST_CARDS_PER_COLUMN = 30;
@@ -627,7 +633,7 @@ async function createCardInDiscordProject(
     owner: createdCard.owner,
     assignees: opmUser.name || opmUser.email,
     points: createdCard.points,
-    url: `/projects/${project.id}`,
+    url: `/projects/${project.id}?card=${identifier}`,
   });
 
   return {
@@ -833,6 +839,147 @@ function parseCardIdentifierInput(
   };
 }
 
+export interface ExtractedCardLink {
+  projectId: string;
+  cardParam: string;
+}
+
+export function extractOpmCardLinksFromText(
+  text: string,
+  appBaseUrl: string = getAppBaseUrl()
+): ExtractedCardLink[] {
+  if (!text) return [];
+  let baseUrl: URL;
+  try {
+    baseUrl = new URL(appBaseUrl);
+  } catch {
+    return [];
+  }
+
+  const basePath = baseUrl.pathname.replace(/\/$/, "");
+  const projectsPrefix = `${basePath}/projects/`;
+  const bounded = text.slice(0, DISCORD_MAX_CONTENT_LENGTH * 2);
+  const candidates = bounded.match(/https?:\/\/\S+/gi) || [];
+
+  const results: ExtractedCardLink[] = [];
+  const seen = new Set<string>();
+
+  for (const rawToken of candidates) {
+    const cleaned = rawToken.replace(/^<+/, "").replace(/[.,;:!?)\]>'"]+$/, "");
+    let parsed: URL;
+    try {
+      parsed = new URL(cleaned);
+    } catch {
+      continue;
+    }
+
+    if (parsed.origin.toLowerCase() !== baseUrl.origin.toLowerCase()) continue;
+    if (!parsed.pathname.startsWith(projectsPrefix)) continue;
+
+    const rest = parsed.pathname.slice(projectsPrefix.length).replace(/\/+$/, "");
+    if (!rest || rest.includes("/")) continue;
+
+    const cardParam = (parsed.searchParams.get("card") || parsed.searchParams.get("cardId") || "").trim();
+    if (!cardParam) continue;
+
+    const dedupeKey = `${rest}:${cardParam.toLowerCase()}`;
+    if (seen.has(dedupeKey)) continue;
+    seen.add(dedupeKey);
+
+    results.push({ projectId: rest, cardParam });
+    if (results.length >= DISCORD_MAX_UNFURL_EMBEDS) break;
+  }
+
+  return results;
+}
+
+export async function unfurlDiscordCardLinks(
+  text: string,
+  opmUserId: string
+): Promise<{ embeds: DiscordEmbed[]; totalLinks: number; hiddenCount: number }> {
+  const links = extractOpmCardLinksFromText(text);
+  if (links.length === 0) {
+    return { embeds: [], totalLinks: 0, hiddenCount: 0 };
+  }
+
+  const embeds: DiscordEmbed[] = [];
+  for (const link of links) {
+    const res = await getCardByProjectAndParam(link.projectId, link.cardParam, opmUserId);
+    if (!res.success || !res.data) continue;
+
+    const card = res.data;
+    const identifier = `${card.project.key}-${card.number}`;
+    const columnName = card.column?.name || "Unknown";
+    const status = card.isArchived ? `${columnName} (Archived)` : columnName;
+    const assigneesText =
+      card.assignees && card.assignees.length > 0
+        ? card.assignees.map((a) => a.user.name || a.user.email).join(", ")
+        : card.owner || null;
+
+    embeds.push(
+      formatDiscordCardEmbed({
+        identifier,
+        title: card.title,
+        status,
+        projectName: card.project.name,
+        priority: card.priority,
+        owner: card.owner,
+        assignees: assigneesText,
+        points: card.points,
+        url: `/projects/${card.projectId}?card=${identifier}`,
+      })
+    );
+  }
+
+  return {
+    embeds,
+    totalLinks: links.length,
+    hiddenCount: links.length - embeds.length,
+  };
+}
+
+function buildUnfurlResponse(
+  unfurl: { embeds: DiscordEmbed[]; totalLinks: number; hiddenCount: number },
+  emptyMessage: string
+): DiscordInteractionResponse {
+  if (unfurl.totalLinks === 0) {
+    return {
+      type: 4,
+      data: {
+        content: emptyMessage,
+        flags: 64,
+        allowed_mentions: { parse: [] },
+      },
+    };
+  }
+
+  if (unfurl.embeds.length === 0) {
+    return {
+      type: 4,
+      data: {
+        content: "No matching OPM cards were found or you do not have permission to view them.",
+        flags: 64,
+        allowed_mentions: { parse: [] },
+      },
+    };
+  }
+
+  const content =
+    unfurl.hiddenCount > 0
+      ? `Unfurled ${unfurl.embeds.length} of ${unfurl.totalLinks} OPM card links (others were not found or inaccessible):`
+      : undefined;
+
+  return {
+    type: 4,
+    data: {
+      ...(content ? { content } : {}),
+      embeds: unfurl.embeds,
+      flags: 64,
+      allowed_mentions: { parse: [] },
+    },
+  };
+}
+
 export async function handleDiscordInteraction(
   interaction: DiscordInteraction
 ): Promise<DiscordInteractionResponse> {
@@ -863,9 +1010,14 @@ export async function handleDiscordInteraction(
     };
   }
 
+  const isMessageContextCommand = interaction.data.type === 3;
   const options = interaction.data.options || [];
   const subCommandObj = options[0];
-  const subCommand = subCommandObj ? subCommandObj.name.toLowerCase() : "help";
+  const subCommand = isMessageContextCommand
+    ? "__message_unfurl__"
+    : subCommandObj
+    ? subCommandObj.name.toLowerCase()
+    : "help";
   const subArgs = (subCommandObj?.options || []).reduce<Record<string, string | number>>((acc, opt) => {
     acc[opt.name] = opt.value;
     return acc;
@@ -882,10 +1034,12 @@ export async function handleDiscordInteraction(
           "• `/opm unlink`: Unlink your Discord account.\n" +
           "• `/opm list <key>`: List open cards in a project grouped by column (supports `owner/key`).\n" +
           "• `/opm columns <key>`: List available columns in a project (supports `owner/key`).\n" +
-          "• `/opm get <KEY-123>`: Inspect a card's status, priority, and assignment (supports `owner/KEY-123`).\n" +
+          "• `/opm get <KEY-123>`: Inspect a card's status, priority, and assignment (supports `owner/KEY-123` or a card URL).\n" +
+          "• `/opm unfurl <url>`: Unfurl one or more OPM card URLs into rich embeds.\n" +
           "• `/opm move <KEY-123> <column>`: Move a card to a specified column.\n" +
           "• `/opm create <key> <title>`: Create a card in a specific project (supports `owner/key`).\n" +
-          "• `/opm new <title>`: Quick-create a card in your default active writable project.",
+          "• `/opm new <title>`: Quick-create a card in your default active writable project.\n" +
+          "• **Message Context Menu (`Unfurl OPM Cards`)**: Right-click any Discord message with OPM card links to unfurl them privately.",
         flags: 64,
       },
     };
@@ -949,6 +1103,28 @@ export async function handleDiscordInteraction(
     };
   }
 
+  if (isMessageContextCommand) {
+    const targetId = interaction.data.target_id || "";
+    const messageContent = interaction.data.resolved?.messages?.[targetId]?.content || "";
+    const unfurl = await unfurlDiscordCardLinks(messageContent, opmUser.id);
+    return buildUnfurlResponse(unfurl, "No OPM card links found in that message.");
+  }
+
+  if (subCommand === "unfurl") {
+    const rawUrlText = String(subArgs.url || subArgs.link || subArgs.text || "").trim();
+    if (!rawUrlText) {
+      return {
+        type: 4,
+        data: {
+          content: "Usage: `/opm unfurl <url>`. Example: `/opm unfurl https://opm.example.com/projects/p1?card=ENG-12`",
+          flags: 64,
+        },
+      };
+    }
+    const unfurl = await unfurlDiscordCardLinks(rawUrlText, opmUser.id);
+    return buildUnfurlResponse(unfurl, "No valid OPM card URLs found for this instance.");
+  }
+
   if (subCommand === "whoami") {
     return {
       type: 4,
@@ -980,6 +1156,11 @@ export async function handleDiscordInteraction(
           flags: 64,
         },
       };
+    }
+
+    if (/^https?:\/\//i.test(rawInput)) {
+      const unfurl = await unfurlDiscordCardLinks(rawInput, opmUser.id);
+      return buildUnfurlResponse(unfurl, "No valid OPM card URLs found for this instance.");
     }
 
     const parsedId = parseCardIdentifierInput(rawInput);
@@ -1061,7 +1242,7 @@ export async function handleDiscordInteraction(
       owner: card.owner,
       assignees: assigneesText,
       points: card.points,
-      url: `/projects/${card.projectId}`,
+      url: `/projects/${card.projectId}?card=${identifier}`,
     });
 
     return {
@@ -1354,7 +1535,7 @@ export async function handleDiscordInteraction(
       owner: card.owner,
       assignees: assigneesText,
       points: card.points,
-      url: `/projects/${card.projectId}`,
+      url: `/projects/${card.projectId}?card=${identifier}`,
     });
 
     return {

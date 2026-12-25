@@ -1,5 +1,9 @@
 import crypto from "crypto";
 import { db } from "@/lib/db";
+import {
+  formatDiscordEventWebhookPayload,
+  isDiscordWebhookUrl,
+} from "@/lib/integrations/discordWebhook";
 
 const MAX_ATTEMPTS = 3;
 const BASE_RETRY_DELAY_MS = process.env.NODE_ENV === "test" ? 10 : 1000;
@@ -67,21 +71,66 @@ export async function triggerWebhooks(
     });
     if (webhooks.length === 0) return;
 
-    const body = JSON.stringify({
+    const matching = webhooks.filter((webhook) => {
+      try {
+        const events = JSON.parse(webhook.eventsJson);
+        return Array.isArray(events) && events.includes(event);
+      } catch {
+        return false;
+      }
+    });
+    if (matching.length === 0) return;
+
+    const timestamp = new Date().toISOString();
+    const genericBody = JSON.stringify({
       event,
-      timestamp: new Date().toISOString(),
+      timestamp,
       ...payload,
     });
 
-    for (const webhook of webhooks) {
-      let events: string[] = [];
-      try {
-        events = JSON.parse(webhook.eventsJson);
-      } catch {
-        events = [];
-      }
-      if (!events.includes(event)) continue;
+    let discordBody: string | null = null;
+    if (matching.some((w) => isDiscordWebhookUrl(w.url))) {
+      const [project, card, actor] = await Promise.all([
+        db.project.findUnique({
+          where: { id: projectId },
+          select: { id: true, name: true, key: true },
+        }),
+        typeof payload.cardId === "string"
+          ? db.card.findFirst({
+              where: { id: payload.cardId, projectId },
+              select: {
+                id: true,
+                number: true,
+                title: true,
+                priority: true,
+                points: true,
+                column: { select: { name: true } },
+              },
+            })
+          : Promise.resolve(null),
+        typeof payload.actorUserId === "string"
+          ? db.user.findUnique({
+              where: { id: payload.actorUserId },
+              select: { name: true, email: true },
+            })
+          : Promise.resolve(null),
+      ]);
 
+      discordBody = JSON.stringify(
+        formatDiscordEventWebhookPayload({
+          event,
+          timestamp,
+          project,
+          card,
+          actor,
+          fromValue: typeof payload.fromValue === "string" ? payload.fromValue : null,
+          toValue: typeof payload.toValue === "string" ? payload.toValue : null,
+        })
+      );
+    }
+
+    for (const webhook of matching) {
+      const body = isDiscordWebhookUrl(webhook.url) && discordBody ? discordBody : genericBody;
       const signature = crypto.createHmac("sha256", webhook.secret).update(body).digest("hex");
       const deliveryId = crypto.randomUUID();
 

@@ -8,14 +8,14 @@ export interface DiscordApplicationCommandOption {
 
 export interface DiscordApplicationCommandDefinition {
   name: string;
-  description: string;
+  description?: string;
   type: number;
-  options: DiscordApplicationCommandOption[];
+  options?: DiscordApplicationCommandOption[];
 }
 
 // Discord Application Command option types: 1 = SUB_COMMAND, 3 = STRING.
 // Keep option names synchronized with handleDiscordInteraction in ./discord.ts.
-export const DISCORD_OPM_COMMAND: DiscordApplicationCommandDefinition = {
+export const DISCORD_OPM_COMMAND = {
   name: "opm",
   description: "Interact with Open Project Manager boards and cards",
   type: 1,
@@ -81,7 +81,20 @@ export const DISCORD_OPM_COMMAND: DiscordApplicationCommandDefinition = {
       options: [
         {
           name: "identifier",
-          description: "Card identifier or owner/identifier (e.g. ENG-12 or alice/ENG-12)",
+          description: "Card identifier, owner/identifier, or OPM card URL",
+          type: 3,
+          required: true,
+        },
+      ],
+    },
+    {
+      name: "unfurl",
+      description: "Unfurl one or more OPM card URLs into card embeds",
+      type: 1,
+      options: [
+        {
+          name: "url",
+          description: "OPM card URL (e.g. https://opm.example.com/projects/id?card=ENG-12)",
           type: 3,
           required: true,
         },
@@ -139,7 +152,12 @@ export const DISCORD_OPM_COMMAND: DiscordApplicationCommandDefinition = {
       ],
     },
   ],
-};
+} satisfies DiscordApplicationCommandDefinition;
+
+export const DISCORD_UNFURL_MESSAGE_COMMAND = {
+  name: "Unfurl OPM Cards",
+  type: 3, // MESSAGE context menu command
+} satisfies DiscordApplicationCommandDefinition;
 
 export interface RegisterDiscordCommandsOptions {
   applicationId: string;
@@ -180,7 +198,7 @@ export async function registerDiscordCommands(options: RegisterDiscordCommandsOp
       Authorization: `Bot ${botToken}`,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify([DISCORD_OPM_COMMAND]),
+    body: JSON.stringify([DISCORD_OPM_COMMAND, DISCORD_UNFURL_MESSAGE_COMMAND]),
     signal: AbortSignal.timeout(15000),
   });
 

@@ -296,7 +296,7 @@ curl -X GET http://localhost:3000/api/v1/cards/CARD_ID/attachments \
 ```
 
 ### 9. Discord Bot Integration
-Open Project Manager supports Discord Interactions for `/opm` slash commands (Part 1 of `#171`). For app creation and portal setup details, see the official [Discord Developer Documentation](https://docs.discord.com/developers/quick-start/getting-started).
+Open Project Manager supports Discord Interactions (`/opm` slash commands and the `"Unfurl OPM Cards"` message context menu) as well as Discord channel event notifications via webhooks (`#171`). For app creation and portal setup details, see the official [Discord Developer Documentation](https://docs.discord.com/developers/quick-start/getting-started).
 
 1. **Environment Configuration**:
    Set `DISCORD_PUBLIC_KEY` and `APP_URL` on the server (plus `DISCORD_APPLICATION_ID` and `DISCORD_BOT_TOKEN` to register slash commands with Discord):
@@ -304,38 +304,42 @@ Open Project Manager supports Discord Interactions for `/opm` slash commands (Pa
    DISCORD_PUBLIC_KEY=your_discord_application_public_key_hex
    APP_URL=https://your-domain.com
 
-   # Used by `npm run discord:register` to register the `/opm` slash command:
+   # Used by `npm run discord:register` to register `/opm` and `Unfurl OPM Cards`:
    DISCORD_APPLICATION_ID=your_discord_application_id
    DISCORD_BOT_TOKEN=your_discord_bot_token
    # Optional: register instantaneously to one guild during testing
    # DISCORD_GUILD_ID=your_test_server_id
    ```
-2. **Discord Interactions Endpoint & Slash Command Registration**:
+2. **Discord Interactions Endpoint & Command Registration**:
    - Point your Discord Application's **Interactions Endpoint URL** to:
      ```text
      https://your-domain.com/api/v1/integrations/discord/interactions
      ```
      When Discord provides `application_id` and `token`, the endpoint responds immediately within Discord's 3-second limit using an ephemeral Deferred Response (`type: 5`) and patches the final reply via Next.js `after()`.
      - Note: Interaction ID deduplication (`seenInteractionIds`, 5-minute TTL) is kept in single-process memory, which fits single-container deployments; multi-instance deployments would need a shared store for cross-instance replay protection.
-   - Register the `/opm` command and exact option schema (`help`, `link [token]`, `whoami`, `unlink`, `list [key]`, `columns [key]`, `get [identifier]`, `move [identifier] [column]`, `create [key] [title]`, `new [title]`) using:
+   - Register the `/opm` command (`help`, `link [token]`, `whoami`, `unlink`, `list [key]`, `columns [key]`, `get [identifier]`, `unfurl [url]`, `move [identifier] [column]`, `create [key] [title]`, `new [title]`) and `"Unfurl OPM Cards"` message context menu command using:
      ```bash
      npm run discord:register
      ```
-     *(Accepted option name aliases in the handler also include `code` for `link`, `project` for `key`, `card` for `identifier`, and `destination`/`to` for `column`.)*
+     *(Accepted option name aliases in the handler also include `code` for `link`, `project` for `key`, `card` for `identifier`, `link`/`text` for `unfurl`, and `destination`/`to` for `column`.)*
 3. **Account Linking (Short-Lived Single-Use Code)**:
    - Open your **User Profile** modal in Open Project Manager, scroll to **Discord Bot**, and click **New Link Code** (calls `POST /api/v1/integrations/discord/link-code` with your interactive browser session; Bearer API tokens are rejected with `403`).
    - Run the generated `/opm link <code_here>` command in Discord within 10 minutes.
    - You can view and revoke linked Discord accounts at any time from the same **Discord Bot** section in your User Profile (`GET`/`DELETE /api/v1/integrations/discord/links`), or run `/opm unlink` in Discord.
-4. **Commands & Scope Notes**:
+4. **Channel Event Notifications (Discord Webhooks)**:
+   - To stream card and project events (`card_created`, `moved`, `project_changed`, `comment_added`, `archived`, etc.) to a Discord channel, create a Discord Incoming Webhook in your channel settings and paste its `https://discord.com/api/webhooks/...` URL into **Project Settings → Webhooks**.
+   - OPM automatically detects Discord webhook URLs and formats rich embeds with card deep links (`/projects/<projectId>?card=<KEY-NNN>`) and `allowed_mentions: { parse: [] }` while continuing to send standard OPM JSON payloads to non-Discord webhook URLs.
+5. **Commands & Link Unfurling**:
    - `/opm whoami`: Check which OPM user is linked to your Discord account.
    - `/opm unlink`: Unlink your Discord account.
    - `/opm list <key>` or `/opm list <owner/key>`: List open cards in a project grouped by column (ephemeral, bounded to Discord's 2000-character limit).
    - `/opm columns <key>` or `/opm columns <owner/key>`: List available columns in a project (ephemeral).
-   - `/opm get <KEY-123>` or `/opm get <owner/KEY-123>`: Inspect a card's status, priority, points, and assignees in an ephemeral embed.
+   - `/opm get <KEY-123>` / `/opm get <owner/KEY-123>` / `/opm get <card-url>`: Inspect a card's status, priority, points, and assignees in an ephemeral embed linking directly to `/projects/<projectId>?card=<KEY-123>`.
+   - `/opm unfurl <url>`: Unfurl one or more OPM card deep-link URLs into ephemeral embeds (up to 5 cards, `VIEWER`-access checked).
+   - **Message Context Menu (`Unfurl OPM Cards`)**: Right-click any message in Discord (`Apps → Unfurl OPM Cards`) to privately unfurl OPM card URLs contained in that message without requiring a separate persistent Gateway bot process.
    - `/opm move <KEY-123> <column>`: Move a card to a designated column (ephemeral response).
    - `/opm create <key> <title>` or `/opm create <owner/key> <title>`: Create a card in the specified project (ephemeral response).
    - `/opm new <title>`: Quick-create a card in your default active writable project (ephemeral response).
-   - **Current Scope vs `#171`**: Card embeds link to `/projects/<projectId>` (the board page, since OPM opens cards in a modal rather than a standalone `/cards/<id>` URL). Automatic Discord gateway message-link unfurling and channel event notifications are follow-up work.
 
 ### 10. Inbound Email Webhook (Card Creation)
 Create cards automatically from inbound email services (e.g. SendGrid Inbound Parse, Mailgun, Postmark, AWS SES via an HTTP relay or webhook adapter):
