@@ -9,13 +9,17 @@ import { generateProjectKey } from "@/lib/projectKey";
 import { parseInput } from "@/lib/validation/errors";
 import {
   ProjectNameSchema,
+  ProjectRankSchema,
+  ProjectReorderSchema,
+  ProjectSortApiSchema,
   ProjectStatusFilterApiSchema,
   ProjectStatusNoteSchema,
   ProjectStatusSchema,
   ProjectVisibilitySchema,
+  type ProjectSortApi,
   type ProjectStatusApiFilter,
 } from "@/lib/validation/projects";
-import { getProjectAccess } from "@/lib/permissions";
+import { accessDenial, getProjectAccess } from "@/lib/permissions";
 import { viewableProjectIds } from "@/lib/services/relations";
 import { isHexColor, INVALID_COLOR_ERROR } from "@/lib/colors";
 import type { ServiceErrorKind } from "@/lib/services/result";
@@ -23,6 +27,17 @@ import type { ServiceErrorKind } from "@/lib/services/result";
 export interface GetProjectsOptions {
   isArchived?: boolean;
   status?: ProjectStatusApiFilter;
+  sort?: ProjectSortApi;
+}
+
+export function buildProjectOrderBy(sort?: ProjectSortApi): Prisma.ProjectOrderByWithRelationInput[] {
+  if (sort === "rank" || sort === "manual") {
+    return [{ rank: { sort: "asc", nulls: "last" } }, { createdAt: "desc" }];
+  }
+  if (sort === "name") {
+    return [{ name: "asc" }, { createdAt: "desc" }];
+  }
+  return [{ createdAt: "desc" }];
 }
 
 export async function getProjects(userId: string, options: boolean | GetProjectsOptions = false) {
@@ -47,6 +62,15 @@ export async function getProjects(userId: string, options: boolean | GetProjects
       statusWhere = { isArchived: opts.isArchived ?? false };
     }
 
+    let orderBy: Prisma.ProjectOrderByWithRelationInput[] = [{ createdAt: "desc" }];
+    if (opts.sort !== undefined) {
+      const parsedSort = parseInput(ProjectSortApiSchema, opts.sort);
+      if (!parsedSort.success) {
+        return { success: false, error: parsedSort.error, kind: "invalid" as ServiceErrorKind };
+      }
+      orderBy = buildProjectOrderBy(parsedSort.data);
+    }
+
     const projects = await db.project.findMany({
       where: {
         OR: [
@@ -55,7 +79,7 @@ export async function getProjects(userId: string, options: boolean | GetProjects
         ],
         ...statusWhere,
       },
-      orderBy: { createdAt: "desc" },
+      orderBy,
       include: {
         members: {
           select: {
@@ -460,6 +484,7 @@ export async function updateProject(
     visibility?: string;
     status?: string;
     statusNote?: string | null;
+    rank?: number | null;
   },
   userId: string
 ) {
@@ -483,6 +508,10 @@ export async function updateProject(
       data.statusNote === undefined ? undefined : parseInput(ProjectStatusNoteSchema, data.statusNote);
     if (statusNote && !statusNote.success) {
       return { success: false, error: statusNote.error, kind: "invalid" as ServiceErrorKind };
+    }
+    const rank = data.rank === undefined ? undefined : parseInput(ProjectRankSchema, data.rank);
+    if (rank && !rank.success) {
+      return { success: false, error: rank.error, kind: "invalid" as ServiceErrorKind };
     }
 
     const access = await getProjectAccess(id, userId, "ADMIN");
@@ -509,6 +538,7 @@ export async function updateProject(
         status: resolvedStatus.status,
         isArchived: resolvedStatus.isArchived,
         statusNote: statusNote !== undefined ? statusNote.data : undefined,
+        rank: rank !== undefined ? rank.data : undefined,
       },
     });
 
@@ -585,5 +615,54 @@ export async function deleteProject(id: string, userId: string) {
   } catch (error) {
     console.error(`Error deleting project ${id}:`, error);
     return { success: false, error: "Failed to delete project", kind: "internal" as ServiceErrorKind };
+  }
+}
+
+export interface ProjectReorderItem {
+  id: string;
+  rank: number | null;
+}
+
+export async function reorderProjects(rawItems: ProjectReorderItem[], userId: string) {
+  try {
+    const parsed = parseInput(ProjectReorderSchema, { items: rawItems });
+    if (!parsed.success) return parsed;
+    const { items } = parsed.data;
+
+    const projectIds = items.map((item) => item.id);
+    if (new Set(projectIds).size !== projectIds.length) {
+      return { success: false, error: "Duplicate project IDs in reorder items", kind: "invalid" as ServiceErrorKind };
+    }
+
+    const existingProjects = await db.project.findMany({
+      where: { id: { in: projectIds } },
+      select: { id: true },
+    });
+
+    if (existingProjects.length !== projectIds.length) {
+      return { success: false, error: "Project not found or access denied", kind: "not_found" as ServiceErrorKind };
+    }
+
+    for (const project of existingProjects) {
+      const denied = await accessDenial(project.id, userId, "ADMIN");
+      if (denied) {
+        return { success: false, error: "Project not found or access denied", kind: denied as ServiceErrorKind };
+      }
+    }
+
+    await db.$transaction(
+      items.map((item) =>
+        db.project.update({
+          where: { id: item.id },
+          data: { rank: item.rank },
+        })
+      )
+    );
+
+    safeRevalidatePath("/");
+    return { success: true, data: { count: items.length } };
+  } catch (error) {
+    console.error("Error reordering projects:", error);
+    return { success: false, error: "Failed to reorder projects", kind: "internal" as ServiceErrorKind };
   }
 }

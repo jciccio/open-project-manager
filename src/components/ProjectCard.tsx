@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { FolderKanban, Layers, CreditCard, Trash2, ArrowRight, Archive, ArchiveRestore, Pencil, Globe, Lock, Wrench } from "lucide-react";
+import { FolderKanban, Layers, CreditCard, Trash2, ArrowRight, Archive, ArchiveRestore, Pencil, Globe, Lock, Wrench, GripVertical, ArrowUp, ArrowDown } from "lucide-react";
 import { deleteProject, archiveProject, unarchiveProject } from "@/actions/projects";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
@@ -22,6 +22,7 @@ interface Props {
     visibility?: string;
     status?: string;
     statusNote?: string | null;
+    rank?: number | null;
     members?: Array<{ userId: string; role: string }>;
     isArchived?: boolean;
     createdAt: Date;
@@ -33,9 +34,38 @@ interface Props {
   stats?: ProjectStats;
   currentUserId?: string;
   onDeleteSuccess?: () => void;
+  manualSortActive?: boolean;
+  canReorder?: boolean;
+  isDragging?: boolean;
+  isDragOver?: boolean;
+  canMoveEarlier?: boolean;
+  canMoveLater?: boolean;
+  onDragStart?: () => void;
+  onDragOver?: (e: React.DragEvent) => void;
+  onDrop?: (e: React.DragEvent) => void;
+  onDragEnd?: () => void;
+  onMoveEarlier?: () => void;
+  onMoveLater?: () => void;
 }
 
-export default function ProjectCard({ project, stats, currentUserId, onDeleteSuccess }: Props) {
+export default function ProjectCard({
+  project,
+  stats,
+  currentUserId,
+  onDeleteSuccess,
+  manualSortActive,
+  canReorder,
+  isDragging,
+  isDragOver,
+  canMoveEarlier,
+  canMoveLater,
+  onDragStart,
+  onDragOver,
+  onDrop,
+  onDragEnd,
+  onMoveEarlier,
+  onMoveLater,
+}: Props) {
   const [loading, setLoading] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
   const [error, setError] = useState("");
@@ -103,7 +133,19 @@ export default function ProjectCard({ project, stats, currentUserId, onDeleteSuc
   const canDelete = !userRole || userRole === "OWNER";
 
   return (
-    <div className="group relative flex flex-col justify-between rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-sm hover:shadow-md transition-all">
+    <div
+      draggable={canReorder || undefined}
+      onDragStart={onDragStart}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onDragEnd={onDragEnd}
+      data-testid={`project-card-${project.id}`}
+      className={`group relative flex flex-col justify-between rounded-2xl bg-white dark:bg-slate-900 border p-6 shadow-sm hover:shadow-md transition-all ${
+        isDragOver
+          ? "border-indigo-500 ring-2 ring-indigo-500/40"
+          : "border-slate-200 dark:border-slate-800"
+      } ${isDragging ? "opacity-60" : ""} ${canReorder ? "cursor-grab active:cursor-grabbing" : ""}`}
+    >
       {/* Accent Bar */}
       <div
         className="absolute top-0 left-0 right-0 h-1.5 rounded-t-2xl opacity-90 group-hover:opacity-100 transition-opacity"
@@ -121,6 +163,14 @@ export default function ProjectCard({ project, stats, currentUserId, onDeleteSuc
             </div>
             <div>
               <div className="flex items-center gap-2 flex-wrap">
+                {manualSortActive && project.rank !== null && project.rank !== undefined && (
+                  <span
+                    className="rounded-md bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 dark:text-indigo-300 border border-indigo-500/20"
+                    data-testid="project-rank-badge"
+                  >
+                    {t("dashboard.rankBadge", { rank: project.rank })}
+                  </span>
+                )}
                 <h3 className="font-bold text-base text-slate-900 dark:text-white group-hover:text-indigo-600 dark:group-hover:text-indigo-300 transition-colors">
                   {project.name}
                 </h3>
@@ -176,6 +226,45 @@ export default function ProjectCard({ project, stats, currentUserId, onDeleteSuc
           </div>
 
           <div className="flex items-center gap-1">
+            {canReorder && (
+              <>
+                <span
+                  className="rounded-lg p-1.5 text-slate-400 cursor-grab"
+                  title={t("dashboard.dragHandle")}
+                  aria-hidden="true"
+                >
+                  <GripVertical className="h-4 w-4" />
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onMoveEarlier?.();
+                  }}
+                  disabled={!canMoveEarlier}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 disabled:opacity-30 transition-colors"
+                  aria-label={`${t("dashboard.moveEarlier")}: ${project.name}`}
+                  title={t("dashboard.moveEarlier")}
+                >
+                  <ArrowUp className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onMoveLater?.();
+                  }}
+                  disabled={!canMoveLater}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-indigo-600 dark:hover:text-indigo-400 disabled:opacity-30 transition-colors"
+                  aria-label={`${t("dashboard.moveLater")}: ${project.name}`}
+                  title={t("dashboard.moveLater")}
+                >
+                  <ArrowDown className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
             {canEdit && (
               <button
                 onClick={(e) => {

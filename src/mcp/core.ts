@@ -29,9 +29,13 @@ import { CardCreateSchema, CardReorderSchema, CardUpdateSchema } from "@/lib/val
 import { CardTypeCreateSchema, CardTypeUpdateSchema } from "@/lib/validation/cardTypes";
 import { parseInput } from "@/lib/validation/errors";
 import {
+  PROJECT_SORTS_API,
   PROJECT_STATUSES,
   PROJECT_STATUS_FILTERS_API,
   ProjectNameSchema,
+  ProjectRankSchema,
+  ProjectReorderSchema,
+  ProjectSortApiSchema,
   ProjectStatusFilterApiSchema,
   ProjectStatusNoteSchema,
   ProjectStatusSchema,
@@ -98,6 +102,7 @@ const SERVICE_NO_ACCESS_ERRORS = new Set([
   "Unauthorized or relation not found",
   "Card not found or access denied",
   "Attachment not found or access denied",
+  "Project not found or access denied",
   "Target project not found",
   "Card not found",
   "Access denied",
@@ -168,7 +173,7 @@ function emptyToNull(value: unknown) {
 export const MCP_TOOLS = [
   {
     name: "list_projects",
-    description: "List all projects in the workspace, optionally filtering by status, archived state, or key, with options to omit descriptions or return compact summaries.",
+    description: "List all projects in the workspace, optionally filtering by status, archived state, or key, sorting by created date, manual rank, or name, and omitting descriptions or returning compact summaries.",
     inputSchema: {
       type: "object",
       properties: {
@@ -181,6 +186,11 @@ export const MCP_TOOLS = [
           enum: [...PROJECT_STATUS_FILTERS_API],
           description: "Filter by project status: ACTIVE, MAINTENANCE, ARCHIVED, or ALL",
         },
+        sort: {
+          type: "string",
+          enum: [...PROJECT_SORTS_API],
+          description: "Sort order: created (default, newest first), rank/manual (ranked projects ascending, then unranked newest first), or name",
+        },
         key: {
           type: "string",
           description: "Optional project key to look up (case-insensitive, e.g. OPM)",
@@ -191,7 +201,7 @@ export const MCP_TOOLS = [
         },
         compact: {
           type: "boolean",
-          description: "If true, return minimal project summaries ({id, key, name, status, isArchived, _count}) without descriptions or timestamps",
+          description: "If true, return minimal project summaries ({id, key, name, status, rank, isArchived, _count}) without descriptions or timestamps",
         },
         userId: {
           type: "string",
@@ -240,7 +250,7 @@ export const MCP_TOOLS = [
   },
   {
     name: "update_project",
-    description: "Update project metadata, status (ACTIVE, MAINTENANCE, ARCHIVED), status note, or archive/unarchive state.",
+    description: "Update project metadata, status (ACTIVE, MAINTENANCE, ARCHIVED), status note, manual rank, or archive/unarchive state.",
     inputSchema: {
       type: "object",
       properties: {
@@ -257,9 +267,42 @@ export const MCP_TOOLS = [
           type: "string",
           description: "Optional short status note (max 200 characters; empty string clears it)",
         },
+        rank: {
+          type: ["number", "null"],
+          description: "Manual priority rank (non-negative integer, lower ranks appear first; null clears rank)",
+        },
         isArchived: { type: "boolean", description: "Archive or unarchive state (synced with status)" },
       },
       required: ["id"],
+    },
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+    },
+  },
+  {
+    name: "reorder_projects",
+    description: "Set manual priority ranks for multiple projects atomically. Requires ADMIN on each project.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          description: "List of project rank updates ({id, rank}, where rank is a non-negative integer or null to unrank)",
+          items: {
+            type: "object",
+            properties: {
+              id: { type: "string", description: "Project ID" },
+              rank: {
+                type: ["number", "null"],
+                description: "Manual rank (non-negative integer, lower appears first; null to unrank)",
+              },
+            },
+            required: ["id", "rank"],
+          },
+        },
+      },
+      required: ["items"],
     },
     annotations: {
       readOnlyHint: false,
@@ -1198,15 +1241,23 @@ export async function executeMcpTool(
         ...(keyFilter ? { key: keyFilter } : {}),
       };
 
+      let orderBy: Prisma.ProjectOrderByWithRelationInput[] = [{ createdAt: "desc" }];
+      if (args.sort !== undefined && args.sort !== null) {
+        const parsedSort = parseInput(ProjectSortApiSchema, args.sort);
+        if (!parsedSort.success) throw new Error(parsedSort.error);
+        orderBy = projectsService.buildProjectOrderBy(parsedSort.data);
+      }
+
       if (compact) {
         const projects = await db.project.findMany({
           where,
-          orderBy: { createdAt: "desc" },
+          orderBy,
           select: {
             id: true,
             key: true,
             name: true,
             status: true,
+            rank: true,
             isArchived: true,
             ...(includeDescription === true ? { description: true } : {}),
             _count: { select: { cards: true, columns: true } },
@@ -1218,7 +1269,7 @@ export async function executeMcpTool(
       if (includeDescription === false) {
         const projects = await db.project.findMany({
           where,
-          orderBy: { createdAt: "desc" },
+          orderBy,
           select: {
             id: true,
             userId: true,
@@ -1229,6 +1280,7 @@ export async function executeMcpTool(
             isArchived: true,
             status: true,
             statusNote: true,
+            rank: true,
             createdAt: true,
             updatedAt: true,
             _count: { select: { cards: true, columns: true } },
@@ -1239,7 +1291,7 @@ export async function executeMcpTool(
 
       const projects = await db.project.findMany({
         where,
-        orderBy: { createdAt: "desc" },
+        orderBy,
         include: {
           _count: { select: { cards: true, columns: true } },
         },
@@ -1308,11 +1360,27 @@ export async function executeMcpTool(
         data.statusNote = parsedNote.data;
       }
 
+      if (args.rank !== undefined) {
+        const parsedRank = parseInput(ProjectRankSchema, args.rank);
+        if (!parsedRank.success) throw new Error(parsedRank.error);
+        data.rank = parsedRank.data;
+      }
+
       const project = await db.project.update({
         where: { id: args.id },
         data,
       });
       return { success: true, project };
+    }
+
+    case "reorder_projects": {
+      const { items } = parseToolInput(ProjectReorderSchema, args);
+      const res = unwrapService(
+        await projectsService.reorderProjects(items, userId),
+        "One or more projects were not found.",
+        "Insufficient permission: reordering projects requires ADMIN on this project."
+      );
+      return { success: true, count: res.count };
     }
 
     case "delete_project": {

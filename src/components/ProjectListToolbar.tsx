@@ -29,6 +29,7 @@ const STATUS_LABELS: Record<ProjectListQuery["status"], string> = {
 };
 
 const SORT_LABELS: Record<ProjectListQuery["sort"], string> = {
+  manual: "dashboard.sortManual",
   newest: "dashboard.sortNewest",
   oldest: "dashboard.sortOldest",
   nameAsc: "dashboard.sortNameAsc",

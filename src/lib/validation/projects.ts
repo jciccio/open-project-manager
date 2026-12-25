@@ -3,6 +3,8 @@ import type { ProjectVisibility } from "@/lib/permissions";
 
 export const MAX_PROJECT_NAME_LENGTH = 200;
 export const MAX_PROJECT_STATUS_NOTE_LENGTH = 200;
+export const MAX_PROJECT_RANK = 1_000_000;
+export const MAX_PROJECT_REORDER_ITEMS = 500;
 
 export const PROJECT_NAME_REQUIRED_ERROR = "Project name is required";
 
@@ -76,3 +78,32 @@ export function resolveProjectStatusUpdate(input: {
   }
   return { ok: true };
 }
+
+export const ProjectRankSchema = z
+  .number({ error: "Rank must be an integer or null" })
+  .int("Rank must be an integer")
+  .min(0, "Rank must be 0 or greater")
+  .max(MAX_PROJECT_RANK, `Rank must be ${MAX_PROJECT_RANK} or fewer`)
+  .nullable();
+
+export const ProjectReorderSchema = z.strictObject({
+  items: z
+    .array(
+      z.strictObject({
+        id: z.string().min(1, "Project ID is required"),
+        rank: ProjectRankSchema,
+      })
+    )
+    .min(1, "At least one project item is required")
+    .max(MAX_PROJECT_REORDER_ITEMS),
+});
+
+export const PROJECT_SORTS_API = ["created", "rank", "manual", "name"] as const;
+export type ProjectSortApi = (typeof PROJECT_SORTS_API)[number];
+
+export const ProjectSortApiSchema = z.preprocess(
+  (val) => (typeof val === "string" ? val.trim().toLowerCase() : val),
+  z.enum(PROJECT_SORTS_API, {
+    error: `Sort must be one of: ${PROJECT_SORTS_API.join(", ")}`,
+  })
+);
